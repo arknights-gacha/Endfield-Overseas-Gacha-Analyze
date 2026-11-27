@@ -2,7 +2,7 @@
 /**
  * 回歸檢查：以 gacha-backup/ 的歷史快照驗證 analyzeLogs / mergeLogs 的輸出未改變。
  *
- * 為什麼需要這支：依 endfield-fix-plan.md 發現④，官方 API 只保留約 3 個月的紀錄，
+ * 為什麼需要這支：依 [DONE]endfield-fix-plan.md 發現④，官方 API 只保留約 3 個月的紀錄，
  * 備份裡 2026-01~05 的紀錄已無法重新抓取。這些快照是唯一的安全網。
  *
  * 用法（在工作區根目錄 ~/Documents/Arknights/ 執行）：
