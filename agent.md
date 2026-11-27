@@ -13,7 +13,7 @@
 *   **後端**：Node.js + Firebase Cloud Functions + Express。
 *   **前端**：EJS 樣板引擎 + Vanilla JS/CSS（零前端框架，追求極致輕量化與快速渲染）。
 *   **儲存**：Firestore（僅用於快取與匿名化統計）。授權憑證**不寫入資料庫** —— 它只存在於已簽章的 httpOnly `__session` cookie 中（見下方第 4 節的不可違反原則 7）。
-*   **輔助工具**：Chromium 擴充功能 (`Endfield-Overseas-Gacha-Helper-Extension`)，負責從官方網頁中安全提取 `X-Role-Token` 與登入 Cookie。
+*   **輔助工具**：Chromium 擴充功能 (`Endfield-Overseas-Gacha-Helper-Extension`)，在使用者已登入的 `gryphline.com` 分頁內呼叫官方的 `https://web-api.gryphline.com/cookie_store/account_token` 取得 `account_token`，再以隱藏表單 POST 到正式站的 `https://endfield-gacha.web.app/login`（`method=accountToken`；網址寫死在擴充裡，所以本機模擬器測不到這條路徑）。送出的是該 API 回應的整段 JSON，`index.js` 會從中取出 `data.content`；使用者手動貼上時，整段 JSON 或只貼權杖本身都可以。
 
 **當前系統最新狀態**：
 *   已完成全面 SEO 優化（於全域注入 Canonical URL、更新 Login 頁面 Meta 內容）。
@@ -52,7 +52,7 @@ node Firebase-endfieldgacha/scripts/flow-check.js       # 登入／抓取流程�
 
 **本地啟動與測試**：
 1.  **安裝依賴**：切換至 `functions/` 目錄並執行 `npm install`。
-2.  **啟動 Firebase 模擬器**：執行 `firebase emulators:start` 啟動本地測試伺服器（通常運行於 `localhost:5000`）。
+2.  **啟動 Firebase 模擬器**：執行 `firebase emulators:start --only functions,hosting` 啟動本地測試伺服器（通常運行於 `localhost:5000`）。
 3.  **除錯建議**：若需測試 API 抓取邏輯，可從擴充功能攔截一組有效的 Token，利用 Postman 或本地腳本直接打 Localhost API。
 4.  **部署上線**：確認無誤後，使用 `firebase deploy --only functions,hosting` 進行部署。
 

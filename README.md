@@ -14,8 +14,8 @@
 * **Enhanced Analytics**: Advanced analysis interface supporting layered collapsing of consecutive pull histories, "pity" accumulation statistics across gacha pools, and complete token-binding integration.
 * **Enhanced Analytics / 進階資料分析**: 進階的分析介面，支援連續抽出歷史的分層折疊、跨卡池（如：基礎尋訪、特許尋訪、輝光慶典、啟程尋訪、武庫申領）的「已墊」累積抽數獨立統計。
 
-* **Security & Cost Control**: Sets the maximum server execution instances (`maxInstances: 3`) and strict timeout policies, ensuring no extra paid quota is consumed under the Blaze billing plan.
-* **Security & Cost Control / 安全與成本控制**: 設定伺服器最高執行實例 (`maxInstances: 3`) 以及嚴格的請求時長限制保護，保障 Blaze 計費方案下不花費任何額外的付費額度。
+* **Security & Cost Control**: Sets the maximum server execution instances (`maxInstances`) and strict timeout policies, ensuring no extra paid quota is consumed under the Blaze billing plan.
+* **Security & Cost Control / 安全與成本控制**: 設定伺服器最高執行實例 (`maxInstances`) 以及嚴格的請求時長限制保護，保障 Blaze 計費方案下不花費任何額外的付費額度。
 
 ---
 
@@ -89,8 +89,8 @@ If you need to develop or preview locally, Firebase provides a very convenient e
 如果您需要開發或是進行本地預覽，Firebase 提供了非常方便的模擬器功能。
 
 ```bash
-# Ensure you are in the Firebase-endfieldgacha root directory
-# 請確保您位於 Firebase-endfieldgacha 根目錄
+# Ensure you are in the project root directory
+# 請確保您位於專案根目錄
 firebase emulators:start --only functions,hosting
 ```
 
@@ -110,12 +110,17 @@ When all tests are confirmed green, simply run a single command to push the full
 firebase deploy
 ```
 
-If you later only modify the frontend interface (ejs, css) and want to speed up the deployment process, you can add parameters to specify the deployment target.
+To speed up later deployments, you can deploy only the parts you changed. Page templates (`functions/views/*.ejs`) are rendered by Cloud Functions, so changing them requires deploying `functions`; static files under `public/` (such as css) only need `hosting`. If you changed both, deploy both.
 
-若您後續僅修改前端介面 (ejs, css)，想要加速部署流程，您可以加上參數指定部署部位。
+若您後續想加速部署流程，可以只部署有修改的部分。頁面樣板（`functions/views/*.ejs`）是由 Cloud Functions 即時產生的，修改後必須部署 `functions`；`public/` 底下的靜態檔（例如 css）只需部署 `hosting`。兩者都有修改時請一起部署。
 
 ```bash
+# Changed functions/ (including views/*.ejs) / 修改了 functions/（含 views/*.ejs）
+firebase deploy --only functions
+# Changed only public/ (e.g. css) / 只修改了 public/（例如 css）
 firebase deploy --only hosting
+# Changed both / 兩者都有修改
+firebase deploy --only functions,hosting
 ```
 
 ---
