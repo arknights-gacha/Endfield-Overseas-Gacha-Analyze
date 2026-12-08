@@ -309,14 +309,17 @@ function isRerun(item) {
 // 保底累積的 key 與顯示分組的 key 刻意解耦：
 //   * 一般尋訪 —— 官方規則是「尋訪關閉時清零、不繼承」，所以每個具體 poolId 獨立累積。
 //     standard 是常駐池永不關閉，單一 poolId 永續累積也正確。
-//   * 重構尋訪 —— 官方規則對它有例外：保底在「同名」的重構尋訪之間累積，
-//     而同名的卡池有機會被分配一個新的 poolId。所以用 poolId 當 key 會把保底錯誤歸零。
+//   * 角色重構尋訪 —— 遊戲內說明（2026-11-28）：80 抽六星保底由「所有重構尋訪共用」，
+//     沒出六星時計數繼承到其他重構尋訪。所以全部角色重構池共用一個 key，不分名稱、不分 poolId。
+//     只有 120 抽 UP 保底、240 抽信物、30／60／90 抽獎勵是同名之間繼承，網站目前不顯示這些。
+//   * 武器重構申領 —— 遊戲內說明（2026-11-28）：六星保底只在當期有效，不繼承到其他申領，
+//     連同名的後續申領也不繼承。所以和一般武器池一樣以 poolId 累積（前提是每一期有自己的 poolId）。
+//     同名之間繼承的 UP 保底與累計獎勵，網站目前不顯示。
 // 顯示一律用 poolId（不同 poolId 就當成不同卡池顯示，即使 poolName 相同）。
-//
-// poolName 當 key 是安全的：主紀錄一律來自 zh-tw，zh-cn 的那次抓取只用來填 item.cnName，
-// 所以 poolName 不會因語言產生兩個不同的 key。
+const RERUN_CHAR_PITY_KEY = 'rerun-char';
+
 function pityKeyOf(item) {
-    if (isRerun(item)) return `rerun:${item.poolName || item.poolId}`;
+    if (isRerun(item) && item.itemCategory !== 'weapon') return RERUN_CHAR_PITY_KEY;
     return item.poolId;
 }
 
@@ -338,7 +341,7 @@ function analyzeLogs(logs) {
     let starcountsPool = {};
     // Track paid vs free counts per pool
     let poolCounts = {};
-    // 以 pityKey 為鍵（一般池 = poolId，重構池 = rerun:<poolName>）
+    // 以 pityKey 為鍵（角色重構池共用 rerun-char，其餘 = poolId，包括武器重構池）
     let countAcc = {};
     // poolId → pityKey 的對照表，給 view 查「這個卡池的保底要去哪個 key 拿」
     let poolPityKey = {};
@@ -412,7 +415,7 @@ function analyzeLogs(logs) {
         catCounts,   // { paid, free } per category
         poolCounts,  // { paid, free } per poolId
         countAcc,    // remaining pity per pityKey (only paid pulls)
-        poolPityKey, // poolId -> pityKey（重構池是 rerun:<poolName>，其餘就是 poolId 本身）
+        poolPityKey, // poolId -> pityKey（角色重構池共用 rerun-char，其餘就是 poolId 本身）
         unknownCategory: UNKNOWN_CATEGORY, // view 用它判斷哪個分類要「有紀錄才顯示」
         totalPulls: logsCopy.length
     };
