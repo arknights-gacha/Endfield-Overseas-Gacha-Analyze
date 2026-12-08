@@ -90,6 +90,7 @@ Module._load = function (r, parent, isMain) {
 };
 
 const mod = require(path.join(EF, 'functions/index.js'));
+const { decodeLogs } = require(path.join(EF, 'functions/logstore.js'));
 const app = mod.app.app;
 console.log('timeoutSeconds =', mod.app.opts.timeoutSeconds);
 
@@ -148,7 +149,7 @@ const ck = (n, cond, extra='') => { console.log(`  ${cond ? '✅' : '❌'} ${n}$
     const r3 = await req('POST', '/fetch-logs');
     ck('回應 200', r3.status === 200, r3.body);
     ck('做了 uid consistency check（多呼叫一次 binding_list）', bindingCalls === bc + 1, `${bc}->${bindingCalls}`);
-    const stored = JSON.parse(STORE['endfieldUsers/4677200022/data/logs'].jsonString);
+    const stored = decodeLogs(STORE['endfieldUsers/4677200022/data/logs']);
     ck('抓到紀錄', stored.length === 3, `len=${stored.length}`);
     ck('角色 Rerun 已被抓取並標記 poolType', stored.some(x => x.poolType === 'E_CharacterGachaPoolType_Rerun'));
     ck('武器 rerun 已由註冊表標記 poolType=rerun', stored.some(x => x.poolId === 'rerun_wpn_yvonne' && x.poolType === 'rerun'));

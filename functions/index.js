@@ -11,6 +11,7 @@ const {
     mergeLogs, 
     analyzeLogs 
 } = require('./utils');
+const { decodeLogs } = require('./logstore');
 
 admin.initializeApp();
 const db = admin.firestore();
@@ -97,7 +98,7 @@ app.get('/', async (req, res) => {
         let logs = [];
         if (logsDoc.exists) {
             const data = logsDoc.data();
-            logs = data.jsonString ? JSON.parse(data.jsonString) : (data.records || []);
+            logs = decodeLogs(data);
         }
         
         const analyzed = analyzeLogs(logs);
@@ -275,7 +276,7 @@ app.post('/fetch-logs', async (req, res) => {
         const logsDoc = await logsDocRef.get();
         if (logsDoc.exists) {
             const data = logsDoc.data();
-            let existing = data.jsonString ? JSON.parse(data.jsonString) : (data.records || []);
+            let existing = decodeLogs(data);
             logs = mergeLogs(logs, existing);
         }
         
@@ -350,7 +351,7 @@ app.get('/export', async (req, res) => {
             return res.status(404).send('No logs found.');
         }
         const data = logsDoc.data();
-        const logs = data.jsonString ? JSON.parse(data.jsonString) : (data.records || []);
+        const logs = decodeLogs(data);
         res.setHeader('Content-disposition', `attachment; filename=ef_visit_logs_${roleId}.json`);
         res.setHeader('Content-type', 'application/json');
         res.send(JSON.stringify(logs, null, 2));
