@@ -243,7 +243,7 @@ app.post('/fetch-logs', async (req, res) => {
         
         const info = userDoc.data().info || {};
         
-        // 互斥：抓取一次要 60-90 秒，而 Hosting 會在 60 秒放棄連線 —— 瀏覽器因此會重試。
+        // 互斥：抓取一次可能超過 60 秒，而 Hosting 會在 60 秒回 504 —— 使用者可能因此重新整理或重試。
         // 沒有這道檢查的話，重新整理 /loading 會讓第二次抓取與第一次並行，
         // 違反刻意保留的 sleep(200) 防爬蟲節流，也讓撞上 Function 逾時的機率翻倍。
         // 這是 best-effort 的保護而非分散式鎖（同時抵達的兩個請求仍可能都讀到舊值），
@@ -291,7 +291,7 @@ app.post('/fetch-logs', async (req, res) => {
         
         // 清掉 cookie 裡的權杖。
         // ⚠️ 這個 Set-Cookie 只在 60 秒內跑完的快路徑送得到瀏覽器 —— 慢路徑時
-        //    Hosting 早已放棄連線。所以 /check-ready 也會做同一件事，那個請求一定送達得了。
+        //    Hosting 早已回了 504。所以 /check-ready 也會做同一件事，那個請求一定送達得了。
         setSession(res, { roleId });
         
         return res.json({ success: true });
@@ -308,7 +308,7 @@ app.post('/fetch-logs', async (req, res) => {
 });
 
 // /check-ready 是毫秒級請求，它的回應一定送達得了 —— 所以收尾動作放在這裡，
-// 而不是放在那個會被 Hosting 在 60 秒砍掉的 /fetch-logs 回應上。
+// 而不是放在那個超過 60 秒就會被 Hosting 換成 504 的 /fetch-logs 回應上。
 app.get('/check-ready', async (req, res) => {
     const session = getSession(req, res);
     if (!session) return res.status(401).json({ ready: false });
@@ -370,5 +370,5 @@ app.get('/logout', (req, res) => {
 
 // timeoutSeconds 從 120 提高到 300：一次完整抓取目前約 60-90 秒（約 110 頁 × 2 個請求
 // ＋ 每頁 sleep(200)），而特許尋訪的紀錄會隨每個新卡池單調成長，加上新增的重構尋訪抓取鏈
-// 之後餘裕不足。Hosting 仍在 60 秒放棄連線，但 loading.ejs 的輪詢架構本來就處理這條路徑。
+// 之後餘裕不足。Hosting 仍在 60 秒回 504，loading.ejs 收到 504 會改去輪詢 /check-ready（P6-7）。
 exports.app = onRequest({ region: "asia-east1", invoker: "public", maxInstances: 20, concurrency: 40, memory: "256MiB", timeoutSeconds: 300 }, app);

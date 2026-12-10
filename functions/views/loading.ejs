@@ -160,8 +160,14 @@
           return;
         }
 
-        // 收到了回應 —— 代表 Function 已經回話，結果是最終的，不要再去輪詢等它。
-        // （會「可能還在跑」的只有完全沒收到回應的情況，見下面的 catch。）
+        // 504 是 Hosting 在 60 秒放棄等待時回的（官方文件），Function 仍在伺服器端繼續跑 —— 這是重度帳號的正常路徑
+        if (res.status === 504) {
+          console.log('fetch-logs: Hosting timed out at 60s, waiting for the server to finish');
+          waitForServer();
+          return;
+        }
+
+        // 收到其他回應 —— 代表 Function 已經回話，結果是最終的，不要再去輪詢等它。
         let err = null;
         try { err = await res.json(); } catch (e) { /* 非 JSON */ }
         console.log('fetch-logs failed:', res.status, err && err.error);
@@ -174,13 +180,16 @@
         }
         return;
       } catch (e) {
-        // 沒有收到回應 —— Hosting 在 60 秒放棄連線或客戶端 abort，
-        // 但 Function 仍在伺服器端繼續跑。這是重度帳號的正常路徑。
+        // 沒有收到回應 —— 客戶端 115 秒 abort 或網路中斷，Function 可能仍在伺服器端繼續跑
         console.log('Fetch request ended without response:', e.message);
-        stepFetch.textContent = '⏳ 伺服器仍在處理中，等待完成...';
-        setProgress(60);
-        pollForReady();
+        waitForServer();
       }
+    }
+
+    function waitForServer() {
+      stepFetch.textContent = '⏳ 伺服器仍在處理中，等待完成...';
+      setProgress(60);
+      pollForReady();
     }
 
     function showFailure(msg) {
