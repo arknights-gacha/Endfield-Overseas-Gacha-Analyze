@@ -193,7 +193,10 @@ async function fetchLogsByPool(u8_token, server_id, pool_type, category = "char"
         }
         // seqId is a string like "416"
         seq_id = lst[lst.length - 1].seqId;
-        await sleep(200);
+        // 2026-12-10 拿掉每頁之間的 sleep(200)（P6-7）：正式站每個請求約 93ms，循序送出約每秒 10.8 個，
+        // 重度帳號的抓取從約 80 秒降到約 40 秒。這個頻率沒有在正式站的網路環境實測過 ——
+        // Cloud Logging 若出現 HTTP 429／403、非 JSON 的回應或 API code 錯誤，取消下一行的註解即可恢復。
+        // await sleep(200);
     }
     
     // Format timestamp and add 'category' field for internal usage (char or weapon)

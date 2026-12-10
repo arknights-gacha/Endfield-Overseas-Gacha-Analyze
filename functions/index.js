@@ -245,7 +245,7 @@ app.post('/fetch-logs', async (req, res) => {
         
         // 互斥：抓取一次可能超過 60 秒，而 Hosting 會在 60 秒回 504 —— 使用者可能因此重新整理或重試。
         // 沒有這道檢查的話，重新整理 /loading 會讓第二次抓取與第一次並行，
-        // 違反刻意保留的 sleep(200) 防爬蟲節流，也讓撞上 Function 逾時的機率翻倍。
+        // 打向官方 API 的頻率加倍（每頁之間已經沒有休息，見 utils.js），也讓撞上 Function 逾時的機率翻倍。
         // 這是 best-effort 的保護而非分散式鎖（同時抵達的兩個請求仍可能都讀到舊值），
         // 對這個場景足夠 —— 要擋的是使用者重新整理頁面，不是高併發。
         const startedAt = info.fetchStartedAt || 0;
@@ -368,7 +368,7 @@ app.get('/logout', (req, res) => {
     res.redirect('/login');
 });
 
-// timeoutSeconds 從 120 提高到 300：一次完整抓取目前約 60-90 秒（約 110 頁 × 2 個請求
-// ＋ 每頁 sleep(200)），而特許尋訪的紀錄會隨每個新卡池單調成長，加上新增的重構尋訪抓取鏈
+// timeoutSeconds 從 120 提高到 300：一次完整抓取當時約 60-90 秒（約 110 頁 × 2 個請求
+// ＋ 每頁 sleep(200)；2026-12-10 拿掉 sleep 後約 40 秒），而特許尋訪的紀錄會隨每個新卡池單調成長，加上新增的重構尋訪抓取鏈
 // 之後餘裕不足。Hosting 仍在 60 秒回 504，loading.ejs 收到 504 會改去輪詢 /check-ready（P6-7）。
 exports.app = onRequest({ region: "asia-east1", invoker: "public", maxInstances: 20, concurrency: 40, memory: "256MiB", timeoutSeconds: 300 }, app);
