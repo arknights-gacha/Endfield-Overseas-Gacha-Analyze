@@ -84,6 +84,7 @@ const origLoad = Module._load;
 Module._load = function (r, parent, isMain) {
     if (r === 'axios') return axiosMock;
     if (r === 'firebase-admin') return adminMock;
+    if (r === 'firebase-admin/firestore') return { FieldValue: adminMock.firestore.FieldValue };
     if (r === 'firebase-functions/v2/https') return { onRequest: (opts, app) => ({ opts, app }) };
     if (['express', 'cookie-parser', 'ejs', 'express-rate-limit'].includes(r)) return origLoad.call(this, path.join(DEPS, r), parent, isMain);
     return origLoad.call(this, r, parent, isMain);

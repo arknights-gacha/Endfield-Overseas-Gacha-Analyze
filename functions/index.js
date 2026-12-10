@@ -1,5 +1,7 @@
 const { onRequest } = require("firebase-functions/v2/https");
 const admin = require("firebase-admin");
+// 模擬器會把 admin.firestore 換成 bind 過的函式，admin.firestore.FieldValue 在那裡是 undefined，所以從子模組取
+const { FieldValue } = require('firebase-admin/firestore');
 const express = require('express');
 const path = require('path');
 const operatorImages = require('./operators');
@@ -179,7 +181,7 @@ app.post('/login', async (req, res) => {
             await db.collection('endfieldUsers').doc(roleId).set({
                 info: { uid, roleId, serverId, serverName, nickName },
                 // 確保文件內沒有 pendingFetch 欄位：憑證不可進 Firestore（見 agent.md 不可違反原則 7）
-                pendingFetch: admin.firestore.FieldValue.delete()
+                pendingFetch: FieldValue.delete()
             }, { merge: true });
             
             // 權杖留在 cookie 裡跨請求存活，並 redirect FAST（搶在 Hosting 的 60s 逾時之前）
