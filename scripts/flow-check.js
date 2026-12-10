@@ -185,7 +185,10 @@ const ck = (n, cond, extra='') => { console.log(`  ${cond ? '✅' : '❌'} ${n}$
     ck('未寫入受害者的 logs', !STORE['endfieldUsers/9999999999/data/logs']);
 
     console.log('\n[H] 稽核：所有 Firestore 寫入都不得包含權杖');
-    const dump = JSON.stringify(WRITES);
+    // 紀錄是壓縮後的位元組，不解開就搜不到混在紀錄裡的權杖
+    const auditable = WRITES.map(w => (w.data && w.data.jsonGzip) ? { path: w.path, data: decodeLogs(w.data) } : w);
+    ck('紀錄以 jsonGzip 寫入，且已解開納入稽核', WRITES.some(w => w.data && w.data.jsonGzip));
+    const dump = JSON.stringify(auditable);
     ck('無 oauthToken 值', !dump.includes(OAUTH));
     ck('無 OAUTH_ 前綴', !dump.includes('OAUTH_'));
     ck('無 U8_ 前綴', !dump.includes('U8_'));

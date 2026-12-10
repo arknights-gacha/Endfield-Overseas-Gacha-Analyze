@@ -13,7 +13,7 @@ const {
     mergeLogs, 
     analyzeLogs 
 } = require('./utils');
-const { decodeLogs } = require('./logstore');
+const { decodeLogs, encodeLogs } = require('./logstore');
 
 admin.initializeApp();
 const db = admin.firestore();
@@ -206,7 +206,7 @@ app.post('/login', async (req, res) => {
             if (logs && Array.isArray(logs)) {
                 const logsDocRef = db.collection('endfieldUsers').doc(roleId).collection('data').doc('logs');
                 await db.collection('endfieldUsers').doc(roleId).set({ info: { roleId: roleId, nickName: roleId } }, { merge: true });
-                await logsDocRef.set({ jsonString: JSON.stringify(logs) });
+                await logsDocRef.set(encodeLogs(logs));
                 
                 setSession(res, { roleId });
                 return res.redirect('/');
@@ -282,7 +282,7 @@ app.post('/fetch-logs', async (req, res) => {
             logs = mergeLogs(logs, existing);
         }
         
-        await logsDocRef.set({ jsonString: JSON.stringify(logs) });
+        await logsDocRef.set(encodeLogs(logs));
         
         // 完成旗標（非敏感時間戳）。/check-ready 以 lastFetchedAt >= fetchStartedAt 判定完成。
         await db.collection('endfieldUsers').doc(roleId).set({

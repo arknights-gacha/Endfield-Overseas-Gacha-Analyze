@@ -22,6 +22,7 @@
 *   **（2026-10-16）P0-8 完成**：新增「重構尋訪」抓取；分類改為抓取時標記 `poolType`；顯示層改為資料驅動；重構尋訪保底改以「同名」累積。
 *   **（2026-10-16）P0-9 完成**：授權憑證只存在 httpOnly cookie，不經手 Firestore；新增 uid consistency check 與抓取互斥鎖。
 *   **（2026-12-07）重構尋訪保底更正**：依遊戲內卡池說明，角色重構池的 80 抽保底改為所有重構尋訪共用；武器重構申領的保底只在當期有效，改為依 `poolId` 累積。P0-8 的「同名累積」套錯了範圍，同名只適用於網站沒有顯示的 UP 保底與累計獎勵。
+*   **（2026-12-08）P6-3 紀錄壓縮**：`data/logs` 改存 gzip 壓縮後的 `jsonGzip`（Bytes），避開 Firestore 單一文件 1 MiB 的上限。讀寫都經過 `functions/logstore.js`，仍讀得懂舊的 `jsonString`、`records`，舊文件在下次寫入時才轉換。三站的 `logstore.js` 必須完全相同。上線後只能退回讀取相容的版本（`b3b1b38`），不能更早。
 
 **本機驗證腳本**（`scripts/`，在工作區根目錄執行）：
 ```bash
@@ -29,6 +30,7 @@ npm --prefix Firebase-endfieldgacha/functions install   # node_modules 會被 po
 node Firebase-endfieldgacha/scripts/regression-check.js # 用 gacha-backup/ 快照比對 analyzeLogs 輸出（--update 重設基準）
 node Firebase-endfieldgacha/scripts/pity-cases.js       # 重構尋訪的分類與保底案例（合成資料）
 node Firebase-endfieldgacha/scripts/flow-check.js       # 登入／抓取流程端到端，稽核權杖從不進 Firestore
+node Firebase-endfieldgacha/scripts/logstore-check.js   # 紀錄壓縮的離線檢查（用 gacha-backup/ 的備份），並比對三站的 logstore.js 是否相同
 ```
 
 ---
