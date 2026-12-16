@@ -24,6 +24,7 @@
 *   **（2026-12-07）重構尋訪保底更正**：依遊戲內卡池說明，角色重構池的 80 抽保底改為所有重構尋訪共用；武器重構申領的保底只在當期有效，改為依 `poolId` 累積。P0-8 的「同名累積」套錯了範圍，同名只適用於網站沒有顯示的 UP 保底與累計獎勵。
 *   **（2026-12-10）P6-3 紀錄壓縮**：`data/logs` 改存 gzip 壓縮後的 `jsonGzip`（Bytes），避開 Firestore 單一文件 1 MiB 的上限。讀寫都經過 `functions/logstore.js`，仍讀得懂舊的 `jsonString`、`records`，舊文件在下次寫入時才轉換。三站的 `logstore.js` 必須完全相同。上線後只能退回讀取相容的版本（`b3b1b38`），不能更早。
 *   **（2026-12-10）P6-7 抓取逾時與節流**：抓取超過 60 秒時 Hosting 會回 504，載入頁改成輪詢 `/check-ready` 等它完成，不再顯示「抓取失敗」；每頁之間的 `sleep(200)` 拿掉（見下方「防爬蟲與併發限制」）。
+*   **（2026-12-16）P1-9 時間顯示與公告框**：頁面上的時間改由 `gachaTs` 換算成角色所在伺服器的時間：`serverId` `2`（Asia）UTC+8、`3`（Americas / Europe）UTC-5，都是固定位移；`info` 沒有 `serverId` 時看 roleId 第一碼（`4` Asia、`6` Americas / Europe），都對不上用 UTC（`utils.js` 的 `serverUtcOffset`）。統計資訊最後新增注意事項區塊註明。存進資料庫和 `/export` 匯出的 `time` 一律是 UTC，欄位定義見 README 的「Data Format / 資料格式」。Function 和本機模擬器都跑在 UTC，不要用 `getHours()` 等本地時間函式產生給人看的時間。公告框（`.x82bAA .ab1yWq`）改由 CSS 補丁 `diff.txt` 跟著內容長高：一個區塊用一個框就好，不要再為了框高把內容切成好幾個框；要改官方 CSS 時改 `diff.txt`（`asset_download.sh` 會套用它），不要只改不進版控的 `public/css/your.css`。
 
 **本機驗證腳本**（`scripts/`，在工作區根目錄執行）：
 ```bash
@@ -48,7 +49,7 @@ node Firebase-endfieldgacha/scripts/logstore-check.js   # 紀錄壓縮的離線�
 
 ### 核心架構決策 (Architecture Decisions)
 1.  **無狀態架構與隱私優先**：伺服器端不保存憑證。抓取需要跨請求續傳（`selectRole` 必須搶在 Hosting 的 60 秒逾時前回應，慢速爬取交給 `/fetch-logs`），所以授權憑證存放在**已簽章的 httpOnly `__session` cookie**，而非資料庫或 Function 實例的記憶體 —— 這同時保證任何 instance 都能接手（真正的無狀態），且頁面 JS 讀不到。抓取完成後由 `/check-ready` 清除。
-2.  **角色識別 (Role-based Indexing)**：由於 Gryphline 帳號支援跨服多角色，資料庫索引與快取機制必須使用 `data-list-bindingList-roles-[角色]-roleId`（例如 `4677200022`）作為主鍵，而非頂層的帳號 UID。
+2.  **角色識別 (Role-based Indexing)**：由於 Gryphline 帳號支援跨服多角色，資料庫索引與快取機制必須使用 `data-list-bindingList-roles-[角色]-roleId`（10 位數字，例如 `4xxxxxxxxx`）作為主鍵，而非頂層的帳號 UID。
 
 ---
 
