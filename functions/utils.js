@@ -34,15 +34,49 @@ const ALL_CATEGORIES = [
     WEAPON_CATEGORY,
 ];
 
-function formatDateTime(timestamp) {
-    const date = new Date(timestamp); // The Endfield gachaTs is in milliseconds
-    const yr = date.getFullYear();
-    const mo = String(date.getMonth() + 1).padStart(2, '0');
-    const da = String(date.getDate()).padStart(2, '0');
-    const hr = String(date.getHours()).padStart(2, '0');
-    const mi = String(date.getMinutes()).padStart(2, '0');
-    const se = String(date.getSeconds()).padStart(2, '0');
+// 時間戳（毫秒；gachaTs 在資料庫裡是字串，先 Number()）→ `YYYY/MM/DD HH:mm:ss`，依固定的 UTC 位移計算。
+// 一律用 getUTC*：getHours() 等本地時間函式會跟著執行環境的時區變，Cloud Functions 和本機模擬器都是 UTC。
+function formatServerTime(ms, offsetHours) {
+    const date = new Date(Number(ms) + offsetHours * 3600 * 1000);
+    const yr = date.getUTCFullYear();
+    const mo = String(date.getUTCMonth() + 1).padStart(2, '0');
+    const da = String(date.getUTCDate()).padStart(2, '0');
+    const hr = String(date.getUTCHours()).padStart(2, '0');
+    const mi = String(date.getUTCMinutes()).padStart(2, '0');
+    const se = String(date.getUTCSeconds()).padStart(2, '0');
     return `${yr}/${mo}/${da} ${hr}:${mi}:${se}`;
+}
+
+// 存進資料庫、匯出檔裡的 time：一律 UTC。頁面不讀它，改由 gachaTs 換算成伺服器時間（displayTime）
+function formatDateTime(timestamp) {
+    return formatServerTime(timestamp, 0);
+}
+
+// 各伺服器的時間，都是固定位移、不跟日光節約時間變動
+const SERVER_UTC_OFFSET = { '2': 8, '3': -5 }; // 2 = Asia, 3 = Americas / Europe
+// info 裡沒有 serverId 時（只用「上傳 JSON」登入過），看 roleId 的第一碼：不同伺服器分配的 roleId 開頭不同
+const ROLE_ID_PREFIX_SERVER = { '4': '2', '6': '3' };
+
+// 決定頁面用的時間位移：info.serverId → roleId 第一碼 → 都對不上就用 0（UTC，只為了頁面不出錯）
+function serverUtcOffset(serverId, roleId) {
+    const sid = serverId != null && SERVER_UTC_OFFSET[String(serverId)] !== undefined
+        ? String(serverId)
+        : ROLE_ID_PREFIX_SERVER[String(roleId || '').charAt(0)];
+    return SERVER_UTC_OFFSET[sid] ?? 0;
+}
+
+function hasGachaTs(item) {
+    return item.gachaTs !== undefined && item.gachaTs !== null && item.gachaTs !== '' && Number.isFinite(Number(item.gachaTs));
+}
+
+// 頁面上一筆紀錄的時間：有 gachaTs 就換算成伺服器時間；沒有才退回存下的字串（例如上傳的非預期資料）
+function displayTime(item, offsetHours) {
+    return hasGachaTs(item) ? formatServerTime(item.gachaTs, offsetHours) : item.time;
+}
+
+// 匯出檔：有 gachaTs 的紀錄，time 一律由 gachaTs 重算成 UTC。上傳的紀錄可能帶著別的時區；只改輸出，不動資料庫
+function withUtcTime(logs) {
+    return logs.map(item => hasGachaTs(item) ? { ...item, time: formatDateTime(item.gachaTs) } : item);
 }
 
 async function getRoles(accountToken) {
@@ -433,5 +467,9 @@ module.exports = {
     fetchBindingRoles,
     // 匯出供測試與前端推導
     ALL_CATEGORIES,
-    CHAR_POOL_TYPES
+    CHAR_POOL_TYPES,
+    // 時間顯示（P1-9）
+    serverUtcOffset,
+    displayTime,
+    withUtcTime
 };

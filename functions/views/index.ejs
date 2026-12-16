@@ -274,6 +274,20 @@
             </div>
             <% }); %>
 
+            <!-- 注意事項（樣式和台服的注意事項、本站登入頁的區塊相同） -->
+            <div class="x82bAA">
+              <div class="tshJ_L">注意事項</div>
+              <div class="ab1yWq">
+                <div class="wYL2n2 Q25EOd"></div>
+                <div class="wYL2n2 xW0Sk9"></div>
+                <div class="wYL2n2 m8kOmo"></div>
+                <div class="wYL2n2 Mric6f"></div>
+                <div class="Xo6v7v">
+                  <div>時間依伺服器時間顯示。</div>
+                </div>
+              </div>
+            </div>
+
           </div>
         </div>
         
@@ -323,7 +337,7 @@
                             <div class="gX_vOH">
                                 <div class="oX8Bos">
                                     <div class="h1yWiG"><%= item.charName %></div>
-                                    <div class="feiJCc"><%= item.time %></div>
+                                    <div class="feiJCc"><%= displayTime(item, serverOffset) %></div>
                                 </div>
                                 <div class="ORrqqm">
                                     <div class="qcP3VO">
@@ -354,7 +368,7 @@
                                 <div class="xWZ6Cb">
                                     <%= item.poolName %>
                                 </div>
-                                <div class="r9iEWS"><%= item.time %></div>
+                                <div class="r9iEWS"><%= displayTime(item, serverOffset) %></div>
                             </div>
                         <% }) %>
                       </div>
@@ -410,7 +424,7 @@
                   <div class="gX_vOH">
                     <div class="oX8Bos">
                       <div class="h1yWiG"><%= item.charName %></div>
-                      <div class="feiJCc"><%= item.time %></div>
+                      <div class="feiJCc"><%= displayTime(item, serverOffset) %></div>
                     </div>
                     <div class="ORrqqm">
                       <div class="qcP3VO">
@@ -439,7 +453,7 @@
                     <div class="xWZ6Cb">
                       <%= item.poolName %>
                     </div>
-                    <div class="r9iEWS"><%= item.time %></div>
+                    <div class="r9iEWS"><%= displayTime(item, serverOffset) %></div>
                   </div>
                     <% }); %>
                   </div>

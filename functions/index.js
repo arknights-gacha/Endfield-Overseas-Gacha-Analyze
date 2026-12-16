@@ -10,8 +10,11 @@ const {
     getRoles, 
     fetchBindingRoles,
     fetchAllLogsSlowly, 
-    mergeLogs, 
-    analyzeLogs 
+    mergeLogs,
+    analyzeLogs,
+    serverUtcOffset,
+    displayTime,
+    withUtcTime
 } = require('./utils');
 const { decodeLogs, encodeLogs } = require('./logstore');
 
@@ -112,7 +115,9 @@ app.get('/', async (req, res) => {
             serverName: serverName,
             uid: roleId,
             operatorImages: operatorImages,
-            weaponImages: weaponImages
+            weaponImages: weaponImages,
+            displayTime: displayTime,
+            serverOffset: serverUtcOffset(info.serverId, roleId)
         });
     } catch (e) {
         console.error(e);
@@ -356,7 +361,7 @@ app.get('/export', async (req, res) => {
         const logs = decodeLogs(data);
         res.setHeader('Content-disposition', `attachment; filename=ef_visit_logs_${roleId}.json`);
         res.setHeader('Content-type', 'application/json');
-        res.send(JSON.stringify(logs, null, 2));
+        res.send(JSON.stringify(withUtcTime(logs), null, 2));
     } catch (e) {
         console.error(e);
         res.status(500).send('Internal Server Error');

@@ -5,8 +5,8 @@
 * **Modern Serverless Architecture**: Fully built on Node.js/Express, deployed on Firebase Functions (2nd Gen) and Firebase Hosting, providing excellent scalability and extremely low maintenance costs.
 * **Modern Serverless Architecture / 現代化無伺服器架構**: 全面基於 Node.js / Express，並部署於 Firebase Functions (2nd Gen) 與 Firebase Hosting，提供極佳的擴展性與極低的維護成本。
 
-* **Database Integration**: Uses Firebase Firestore to securely store user gacha records, bypassing traditional file limiting arrays, allowing dynamic merging and updating across devices.
-* **Database Integration / 資料庫整合**: 使用 Firebase Firestore 安全儲存用戶的抽卡紀錄 (JSON Stringified Array 以突破寫入限制)，不再依賴本地端檔案 I/O，能動態合併與更新跨設備的老紀錄。
+* **Database Integration**: Uses Firebase Firestore to securely store user gacha records (gzip-compressed into a Bytes field to stay under Firestore's 1 MiB document limit), allowing dynamic merging and updating across devices.
+* **Database Integration / 資料庫整合**: 使用 Firebase Firestore 安全儲存用戶的抽卡紀錄（以 gzip 壓縮後存成 Bytes 欄位，避開 Firestore 單一文件 1 MiB 的上限），不再依賴本地端檔案 I/O，能動態合併與更新跨設備的老紀錄。
 
 * **Dynamic Frontend**: Utilizes the EJS template engine to deliver real-time frontend rendering with responsive layouts for both mobile and desktop.
 * **Dynamic Frontend / 動態前端介面**: 採用 EJS 模板引擎，並提供即時運算分析前端渲染，支援手機與電腦的響應式 (Responsive) 排版。
@@ -122,6 +122,38 @@ firebase deploy --only hosting
 # Changed both / 兩者都有修改
 firebase deploy --only functions,hosting
 ```
+
+---
+
+## Data Format / 資料格式
+
+Exported files (`/export`) and the "Upload JSON" login use the same format: a JSON array with one object per pull, character and weapon banners together, newest first.
+匯出檔（`/export`）和「上傳 JSON」登入使用同一種格式：一個 JSON 陣列，每一抽一個物件，角色池和武器池放在一起，新的在前。
+
+| Field / 欄位 | Type / 型別 | Meaning / 說明 |
+|---|---|---|
+| `gachaTs` | string | Pull time in Unix **milliseconds**, stored as a string. **This is the authoritative time.** / 抽取時間，Unix **毫秒**，型別是字串。**時間以這個欄位為準** |
+| `time` | string | `YYYY/MM/DD HH:mm:ss` in UTC, for readability only / 方便閱讀的字串，UTC |
+| `seqId` | string | Record sequence number from the official API / 官方 API 的紀錄序號 |
+| `itemCategory` | string | `char` or `weapon`; added by the site / `char` 或 `weapon`，由網站補上 |
+| `poolId` | string | Banner ID / 卡池 ID |
+| `poolName` | string | Banner name / 卡池名稱 |
+| `poolType` | string | Banner type; added by the site, missing on older records / 卡池類型，由網站補上，舊紀錄沒有 |
+| `charId`, `charName` | string | Operator ID and name; on weapon records they repeat `weaponId` and `weaponName` / 幹員 ID 與名稱；武器紀錄填的是武器的 ID 與名稱 |
+| `cnName` | string | Simplified Chinese name; added by the site / 簡體中文名稱，由網站補上 |
+| `weaponId`, `weaponName`, `weaponType` | string | Weapon records only / 只有武器紀錄有 |
+| `rarity` | number | Star rating, e.g. `6` = 6★ / 星級，例如 `6` 是 6 星 |
+| `isNew` | boolean | Obtained for the first time / 是否首次獲得 |
+| `isFree` | boolean | Free pull; only on records from 2026-05 onward, missing means paid / 是否為贈送的免費抽；2026-05 起的紀錄才有，沒有這個欄位視為付費抽 |
+
+Other fields returned by the official API are kept as they are. Records are deduplicated by `itemCategory` + `poolId` + `seqId`.
+官方 API 回傳的其他欄位照原樣保留。紀錄以 `itemCategory` + `poolId` + `seqId` 去除重複。
+
+* The page shows each pull's time converted from `gachaTs` to the server time of your character's server: Asia UTC+8, Americas / Europe UTC-5 (fixed offsets, no daylight saving). The export recomputes `time` from `gachaTs` in UTC, so it differs from the page by that offset.
+* 頁面上的時間由 `gachaTs` 換算成角色所在伺服器的時間：Asia 是 UTC+8，Americas / Europe 是 UTC-5（固定位移，不隨日光節約時間變動）。匯出檔的 `time` 由 `gachaTs` 重算成 UTC，所以和頁面差這個位移。
+
+* An uploaded record keeps its `time` string in the database, but the page and the export do not read it; they always use `gachaTs`. When uploading, include `gachaTs`; a record without it is shown with its `time` string as-is.
+* 上傳的紀錄，資料庫裡會保留上傳檔的 `time` 字串，但頁面和匯出都不讀它，一律以 `gachaTs` 為準。上傳時請帶 `gachaTs`；沒有 `gachaTs` 的紀錄會照原樣顯示 `time` 字串。
 
 ---
 
