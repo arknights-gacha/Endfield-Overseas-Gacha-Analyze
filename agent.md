@@ -25,6 +25,7 @@
 *   **（2026-12-10）P6-3 紀錄壓縮**：`data/logs` 改存 gzip 壓縮後的 `jsonGzip`（Bytes），避開 Firestore 單一文件 1 MiB 的上限。讀寫都經過 `functions/logstore.js`，仍讀得懂舊的 `jsonString`、`records`，舊文件在下次寫入時才轉換。三站的 `logstore.js` 必須完全相同。上線後只能退回讀取相容的版本（`b3b1b38`），不能更早。
 *   **（2026-12-10）P6-7 抓取逾時與節流**：抓取超過 60 秒時 Hosting 會回 504，載入頁改成輪詢 `/check-ready` 等它完成，不再顯示「抓取失敗」；每頁之間的 `sleep(200)` 拿掉（見下方「防爬蟲與併發限制」）。
 *   **（2026-12-16）P1-9 時間顯示與公告框**：頁面上的時間改由 `gachaTs` 換算成角色所在伺服器的時間：`serverId` `2`（Asia）UTC+8、`3`（Americas / Europe）UTC-5，都是固定位移；`info` 沒有 `serverId` 時看 roleId 第一碼（`4` Asia、`6` Americas / Europe），都對不上用 UTC（`utils.js` 的 `serverUtcOffset`）。統計資訊最後新增注意事項區塊註明。存進資料庫和 `/export` 匯出的 `time` 一律是 UTC，欄位定義見 README 的「Data Format / 資料格式」。Function 和本機模擬器都跑在 UTC，不要用 `getHours()` 等本地時間函式產生給人看的時間。公告框（`.x82bAA .ab1yWq`）改由 CSS 補丁 `diff.txt` 跟著內容長高：一個區塊用一個框就好，不要再為了框高把內容切成好幾個框；要改官方 CSS 時改 `diff.txt`（`asset_download.sh` 會套用它），不要只改不進版控的 `public/css/your.css`。
+*   **（2026-12-20）P2-12 卡池型態監控**：新增 `scripts/pool-type-watch.js` 和 `.github/workflows/pool-type-watch.yml`，每天比對官方角色紀錄頁前端 JS 裡的卡池型態和 `CHAR_POOL_TYPES`，出現新型態就讓 workflow 失敗、GitHub 寄信通知（見第 4 節第 4、6 點）。只是監控，不部署任何東西。
 
 **本機驗證腳本**（`scripts/`，在工作區根目錄執行）：
 ```bash
@@ -33,6 +34,7 @@ node Firebase-endfieldgacha/scripts/regression-check.js # 用 gacha-backup/ 快�
 node Firebase-endfieldgacha/scripts/pity-cases.js       # 重構尋訪的分類與保底案例（合成資料）
 node Firebase-endfieldgacha/scripts/flow-check.js       # 登入／抓取流程端到端，稽核權杖從不進 Firestore
 node Firebase-endfieldgacha/scripts/logstore-check.js   # 紀錄壓縮的離線檢查（用 gacha-backup/ 的備份），並比對三站的 logstore.js 是否相同
+node Firebase-endfieldgacha/scripts/pool-type-watch.js  # 官方角色紀錄頁的卡池型態是否都在 CHAR_POOL_TYPES 裡（要連網、不需要 node_modules；GitHub Actions 每天跑一次）
 ```
 
 ---
@@ -90,8 +92,8 @@ node Firebase-endfieldgacha/scripts/logstore-check.js   # 紀錄壓縮的離線�
     *   🔴 **所以它不是「新卡池型態」的安全網 —— 這點務必分清**：
         *   **武器側確實免疫**：我們不帶 `pool_id` 分頁到底，新武器池自動被抓到並歸入 `武庫申領`。
         *   **角色側不免疫**：角色 API **強制要求** `pool_type`，我們只拿得到明確請求過的 enum 的紀錄。一個還不知道的新型態 → **根本沒有紀錄會進來** → 也不會落到 `其他尋訪`。
-        *   角色側新卡池的真正防線是**發現新 enum 並加進 `CHAR_POOL_TYPES`**，也就是下方第 6 點的探測機制。而 `GET /api/record/char/pool` 回空陣列、無法列舉型態，所以**只能靠定期重跑探測，沒有自動發現的辦法**。
-        *   ⚠️ **這是目前仍未解決的殘餘風險** —— 「重構尋訪」當初整個漏掉的根因就在抓取層，而顯示層資料驅動只解決了「已抓到但分類未知的東西要看得見」這一半。
+        *   角色側新卡池的真正防線是**發現新 enum 並加進 `CHAR_POOL_TYPES`**。`GET /api/record/char/pool` 回空陣列、無法列舉型態，所以改由 **`scripts/pool-type-watch.js` 監控**：GitHub Actions（`.github/workflows/pool-type-watch.yml`）每天抓官方角色紀錄頁，比對它前端 JS 裡「頁籤 → `pool_type`」對照表的 enum 和 `CHAR_POOL_TYPES`，出現我們沒有的就讓 workflow 失敗，GitHub 會寄信通知。收到通知之後怎麼做見下方第 6 點。
+        *   ⚠️ **監控只負責發現，不會自動補抓** —— 「重構尋訪」當初整個漏掉的根因就在抓取層，而顯示層資料驅動只解決了「已抓到但分類未知的東西要看得見」這一半。新型態仍要人工加進 `CHAR_POOL_TYPES` 並部署，在那之前它的紀錄一筆都抓不到；官方只保留約 90 天的紀錄，所以收到通知要盡快處理。
 5.  **防爬蟲與併發限制**：
     *   向官方抓取紀錄一律**循序**送出，一次只有一個請求在途。每頁之間原本的 `sleep(200)` 在 2026-12-10 決定拿掉（P6-7），`utils.js` 保留了那一行的註解；正式站每個請求約 93ms，循序送出約每秒 10.8 個，這個頻率沒有在正式站的網路環境實測過。
     *   Cloud Logging 若出現 HTTP 429／403、非 JSON 的回應（防火牆頁面）或 API code 錯誤，先恢復那一行 `sleep(200)`。
@@ -101,6 +103,12 @@ node Firebase-endfieldgacha/scripts/logstore-check.js   # 紀錄壓縮的離線�
     *   據此探測 66 個候選名稱，**只有 5 個有效**，即 `utils.js` 的 `CHAR_POOL_TYPES`。大小寫敏感。
     *   角色側**強制要求** `pool_type`（不帶會回 400），所以無法用「省略參數」聚合全部卡池。武器側則相反，不帶 `pool_id` 分頁到底就是完整結果（已驗證 = 逐池列舉）。
     *   另有兩個端點：`GET /api/record/weapon/pool` 回傳武器卡池註冊表（`poolId` / `poolName` / `poolType` 為 `normal`｜`rerun` / `online`），我們用它標記武器側的重構池；`GET /api/record/char/pool` 存在但 `data` 為空陣列，**無法**用來列舉角色卡池。
+    *   **收到 `Pool type watch` 失敗通知之後**（監控的原理見第 4 點）：
+        1.  看 run 的摘要（`::error::` 那一行）：是「官方頁出現 `CHAR_POOL_TYPES` 沒有的型態」，還是監控本身失效（抓不到頁面、找不到 JS、一個 enum 都沒找到）。
+        2.  **出現新的型態**：先用上面的探測法確認它有效（`code: 0`）；在遊戲裡查這種卡池的分類名稱和規則；把 `{ poolType, category }` 加進 `utils.js` 的 `CHAR_POOL_TYPES`。陣列順序就是頁面上的分類順序，`ALL_CATEGORIES` 和頁籤都由它推導，不用另外改。保底如果跨卡池共用（像重構尋訪），要改 `pityKeyOf`；每抽成本不是 500 嵌晶玉的話，要加進 `index.ejs` 的 `POOL_COST`。跑過驗證腳本再部署，玩家下次獲取紀錄時就會抓到這個型態近 90 天內的紀錄。
+        3.  **監控本身失效**：官方改版了。先看官方頁現在引用哪些 JS、對照表搬到哪裡，再修 `pool-type-watch.js`。修好之前等於沒有監控。
+        4.  只有 `::warning::`（官方頁沒有、`CHAR_POOL_TYPES` 有）不會讓 job 失敗，也不會寄信。只要 API 還接受這個型態（探測回 `code: 0`），多請求它只會回 0 筆，不用處理；如果 API 也不接受了（`code: 40000`），`fetchVisitLogPage` 會丟錯、整個角色紀錄抓取失敗（Cloud Logging 會出現 `API code=40000`），要從 `CHAR_POOL_TYPES` 拿掉並部署。
+    *   公開 repo 連續 60 天沒有任何活動時，GitHub 會自動停用排程 workflow，要到 Actions 頁面手動重新啟用。
 
 7.  🔴 **不可違反：憑證絕不可寫入受 BigQuery extension 監聽的文件**
     *   Firebase Console 上的 `firestore-bigquery-export` extension 設定為 `COLLECTION_PATH=endfieldUsers` —— **直接監聽使用者文件**，且 `EXCLUDE_OLD_DATA=no`。
