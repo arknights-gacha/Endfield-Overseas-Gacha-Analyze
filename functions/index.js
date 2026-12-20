@@ -39,12 +39,38 @@ app.use(express.urlencoded({ limit: '10mb', extended: true }));
 app.use(express.json({ limit: '10mb' }));
 app.use(express.static(path.join(__dirname, '../public')));
 
-// Set canonical URL for SEO indexing
+// 對外宣告站台身分的網址（canonical、og:url、JSON-LD、sitemap.xml）一律用這個常數，不用 req.get('host')：
+// Firebase Hosting 把請求轉給 Function 之前，會把 Host 改寫成 Cloud Run 的網址。
+// 網域寫死也順便避免 web.app 和 firebaseapp.com 被當成兩個網站重複索引。
+const CANONICAL_ORIGIN = 'https://endfield-gacha.web.app';
 app.use((req, res, next) => {
-    let path = req.originalUrl.split('?')[0]; // Ignore query strings for canonical purposes
-    res.locals.canonicalUrl = `https://endfield-gacha.web.app${path}`;
+    res.locals.origin = CANONICAL_ORIGIN;
+    // 安全網：partials/seo-head.ejs 會用到 page，漏傳時不要整頁 500（res.render() 傳的值會蓋過這裡）。
+    // 漏傳時 canonical 會指到首頁，所以新增 render 時仍要明確傳 page
+    res.locals.page = '';
     next();
 });
+
+// 只列爬蟲看得到的頁面：/ 對沒登入的訪客會 302 到 /login
+app.get('/sitemap.xml', (req, res) => {
+    const pages = [
+        { path: '/login', changefreq: 'weekly', priority: '1.0' },
+        { path: '/privacy', changefreq: 'yearly', priority: '0.3' },
+    ];
+    const entries = pages.map(p => `  <url>
+    <loc>${CANONICAL_ORIGIN}${p.path}</loc>
+    <changefreq>${p.changefreq}</changefreq>
+    <priority>${p.priority}</priority>
+  </url>`);
+    res.set('Content-Type', 'application/xml; charset=utf-8');
+    res.set('Cache-Control', 'public, max-age=3600'); // 讓 Hosting 的 CDN 快取，不用每次被爬都叫醒 Function
+    res.send(`<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+${entries.join('\n')}
+</urlset>
+`);
+});
+
 const cookieParser = require('cookie-parser');
 app.use(cookieParser('firebase-arknights-secret'));
 
@@ -117,20 +143,21 @@ app.get('/', async (req, res) => {
             operatorImages: operatorImages,
             weaponImages: weaponImages,
             displayTime: displayTime,
-            serverOffset: serverUtcOffset(info.serverId, roleId)
+            serverOffset: serverUtcOffset(info.serverId, roleId),
+            page: ''
         });
     } catch (e) {
         console.error(e);
-        res.render('login', { flash: '加載錯誤，請重新登入', roles: null });
+        res.render('login', { flash: '加載錯誤，請重新登入', roles: null, page: 'login' });
     }
 });
 
 app.get('/login', (req, res) => {
-    res.render('login', { flash: null, roles: null });
+    res.render('login', { flash: null, roles: null, page: 'login' });
 });
 
 app.get('/privacy', (req, res) => {
-    res.render('privacy');
+    res.render('privacy', { page: 'privacy' });
 });
 
 app.post('/login', async (req, res) => {
@@ -152,7 +179,7 @@ app.post('/login', async (req, res) => {
             const { oauthToken, roles } = await getRoles(accountToken);
             
             if (roles.length === 0) {
-                return res.render('login', { flash: '該帳號找不到任何遊戲角色，請確認是否玩過該遊戲。', roles: null });
+                return res.render('login', { flash: '該帳號找不到任何遊戲角色，請確認是否玩過該遊戲。', roles: null, page: 'login' });
             }
             
             // 權杖只放進已簽章的 httpOnly cookie —— 不經過 HTML、頁面 JS 讀不到。
@@ -160,7 +187,7 @@ app.post('/login', async (req, res) => {
             setSession(res, { roleId: null, pendingAuth: { oauthToken } });
             
             // Pass it to the view so the user can select（表單只送 roleId/serverId 等非敏感欄位）
-            return res.render('login', { flash: null, roles: roles });
+            return res.render('login', { flash: null, roles: roles, page: 'login' });
             
         } else if (method === 'selectRole') {
             const uid = req.body.uid;
@@ -174,7 +201,7 @@ app.post('/login', async (req, res) => {
             const oauthToken = prev && typeof prev === 'object' && prev.pendingAuth
                 ? prev.pendingAuth.oauthToken : null;
             if (!oauthToken) {
-                return res.render('login', { flash: '登入階段已逾時，請重新貼上 Token。', roles: null });
+                return res.render('login', { flash: '登入階段已逾時，請重新貼上 Token。', roles: null, page: 'login' });
             }
             
             console.log(`Selected roleId: ${roleId}, uid: ${uid}, serverId: ${serverId}`);
@@ -199,7 +226,7 @@ app.post('/login', async (req, res) => {
                 setSession(res, { roleId });
                 return res.redirect('/');
             } else {
-                return res.render('login', { flash: '找不到該 ID 的紀錄', roles: null });
+                return res.render('login', { flash: '找不到該 ID 的紀錄', roles: null, page: 'login' });
             }
         } else if (method === 'upload') {
             // Keep unchanged for local upload
@@ -221,7 +248,7 @@ app.post('/login', async (req, res) => {
         }
     } catch (e) {
         console.error(e);
-        return res.render('login', { flash: e.toString(), roles: null });
+        return res.render('login', { flash: e.toString(), roles: null, page: 'login' });
     }
 });
 

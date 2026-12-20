@@ -16,7 +16,7 @@
 *   **輔助工具**：Chromium 擴充功能 (`Endfield-Overseas-Gacha-Helper-Extension`)，在使用者已登入的 `gryphline.com` 分頁內呼叫官方的 `https://web-api.gryphline.com/cookie_store/account_token` 取得 `account_token`，再以隱藏表單 POST 到正式站的 `https://endfield-gacha.web.app/login`（`method=accountToken`；網址寫死在擴充裡，所以本機模擬器測不到這條路徑）。送出的是該 API 回應的整段 JSON，`index.js` 會從中取出 `data.content`；使用者手動貼上時，整段 JSON 或只貼權杖本身都可以。
 
 **當前系統最新狀態**：
-*   已完成全面 SEO 優化（於全域注入 Canonical URL、更新 Login 頁面 Meta 內容）。
+*   **（2026-12-20）P2-1 SEO**：各頁共用 `functions/views/partials/seo-head.ejs`（description、Open Graph、JSON-LD、canonical）。網址一律來自 `index.js` 的 `CANONICAL_ORIGIN`（網域寫死，避免 `web.app` 與 `firebaseapp.com` 被重複索引）；canonical、`og:url` 是每頁各自的網址，JSON-LD `WebSite` 描述整個網站，`url` 固定是首頁。另有 `/sitemap.xml`（只列 `/login`、`/privacy`）和進版控的 `public/robots.txt`；`/favicon.ico` 由 Hosting 直接 301 到 `/favicon.png`（`firebase.json` 的 `redirects`）。`loading.ejs` 爬蟲進不去，只有 title 和 icon。
 *   已完成各卡池的「獨立統計與渲染」架構（角色池與武器池完全拆分）。
 *   已對齊並修正終末地特有的星級邏輯：包含武器池在內，最高稀有度（出金）皆為 6 星。
 *   **（2026-10-16）P0-8 完成**：新增「重構尋訪」抓取；分類改為抓取時標記 `poolType`；顯示層改為資料驅動；重構尋訪保底改以「同名」累積。
@@ -42,12 +42,13 @@ node Firebase-endfieldgacha/scripts/pool-type-watch.js  # 官方角色紀錄頁�
 ## 🏗️ 2. Architecture & Core Concepts (架構與核心概念)
 
 ### 核心目錄與職責
-*   `functions/index.js`：應用的進入點。負責初始化 Express、定義所有 API 路由 (`/login`, `/privacy`, `/api/log` 等)、處理跨域 (CORS) 以及中介軟體 (Middleware，如 SEO Canonical URL)。
+*   `functions/index.js`：應用的進入點。負責初始化 Express、定義所有 API 路由 (`/login`, `/privacy`, `/api/log` 等)、處理跨域 (CORS) 以及中介軟體 (Middleware，如設定 SEO 用的 `origin`、`page`)。
 *   `functions/utils.js`：核心業務邏輯的重鎮。包含向 Gryphline API 發送請求的 `fetchLogsByPool`，以及最關鍵的 `analyzeLogs`（負責計算保底、分類卡池、處理贈送抽邏輯）。
 *   `functions/views/`：
     *   `login.ejs`：Landing Page，負責引導使用者安裝擴充功能或進行登入，包含完整的工具介紹與 SEO 內容。
     *   `index.ejs`：資料展示的儀表板 (Dashboard)。採用動態迴圈 (`categoriesArr.forEach`) 渲染各卡池狀態，並具備全域底部懸浮選單 (Footer Menu)。
     *   `privacy.ejs`：隱私權政策聲明頁面。
+    *   `partials/seo-head.ejs`：各頁共用的 SEO head（見第 4 節第 11 點）。
 
 ### 核心架構決策 (Architecture Decisions)
 1.  **無狀態架構與隱私優先**：伺服器端不保存憑證。抓取需要跨請求續傳（`selectRole` 必須搶在 Hosting 的 60 秒逾時前回應，慢速爬取交給 `/fetch-logs`），所以授權憑證存放在**已簽章的 httpOnly `__session` cookie**，而非資料庫或 Function 實例的記憶體 —— 這同時保證任何 instance 都能接手（真正的無狀態），且頁面 JS 讀不到。抓取完成後由 `/check-ready` 清除。
@@ -126,3 +127,12 @@ node Firebase-endfieldgacha/scripts/pool-type-watch.js  # 官方角色紀錄頁�
 
 10. **與 Arknights (明日方舟) 的差異**：
     *   如果您同時維護 `Firebase-global-arknightsgacha`，請注意明日方舟的官方 API 星級可能是從 0 開始索引的（即 `5` 代表 6 星），但**終末地的 API 是真實星級**（`6` 就是 6 星）。**不要**將明日方舟的 `lastCounts['5']` 邏輯直接複製到本專案中。
+
+11. **[CRITICAL] 每個 render `login`、`privacy`、`index` 的 `res.render()` 都要傳 `page`**：
+    *   `partials/seo-head.ejs` 用 `page`（`''` 統計頁／`'login'`／`'privacy'`）組出 canonical 和 `og:url`。中介軟體已設 `res.locals.page = ''` 當安全網（render 傳的值會蓋過它），漏傳不會 500，但 canonical 會指到首頁，所以新增 render 時仍要明確傳值。`loading.ejs` 不 include partial，不用傳。
+    *   對外宣告站台身分的網址一律用 `CANONICAL_ORIGIN`，不要用 `req.get('host')`：Firebase Hosting 把請求轉給 Function 之前，會把 `Host` 改寫成 Cloud Run 的網址。本機模擬器會原樣傳遞 `Host`，所以本機看不出這個問題。
+    *   新增爬蟲看得到的頁面時，head 要 include `partials/seo-head`，也要加進 `/sitemap.xml`。
+
+12. **每一頁的 `<head>` 都要有 `<link rel="icon" type="image/png" href="/favicon.png" />`，新增頁面也一樣**：
+    *   沒宣告的頁面，瀏覽器會去要 `/favicon.ico`。`firebase.json` 讓 Hosting 把它 301 到 `/favicon.png`，不會叫醒 Function，但多一次轉址；有宣告就直接拿到。
+    *   `public/favicon.png` 不進版控，hosting 的 `predeploy` 會檢查它存在（見 README 的部署段落）。

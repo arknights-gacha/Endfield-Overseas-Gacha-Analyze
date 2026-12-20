@@ -1,28 +1,13 @@
 <!DOCTYPE html>
 <html lang="zh-Hant">
   <head>
-    <meta name="google-site-verification" content="-r9-42OaiijcNFEbHg0HM3QdyfWyt6R-rEErIIRceak" />
-    <meta name="keywords" content="Endfield, 明日方舟, 終末地, 抽卡, 尋訪, 國際服, 尋訪紀錄, 紀錄分析">
-    <meta name="description" content="明日方舟：終末地國際服尋訪紀錄分析工具，支持紀錄匯入、匯出、統計分析等功能">
     <meta charset="utf-8" />
     <meta http-equiv="pragma" content="no-cache" />
     <meta http-equiv="cache-control" content="no-cache" />
     <meta http-equiv="X-UA-Compatible" content="IE=edge,chrome=1" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=0" />
     <title>登入頁 - 終末地國際服尋訪紀錄分析</title>
-    <meta property="og:site_name" content="終末地國際服尋訪紀錄分析" />
-    <script type="application/ld+json">
-    {
-      "@context": "https://schema.org",
-      "@type": "WebSite",
-      "name": "終末地國際服尋訪紀錄分析",
-      "alternateName": "Arknights: Endfield Gacha Analyzer",
-      "url": "https://endfield-gacha.web.app/"
-    }
-    </script>
-    <% if (typeof canonicalUrl !== 'undefined') { %>
-    <link rel="canonical" href="<%= canonicalUrl %>" />
-    <% } %>
+<%- include('partials/seo-head', { page: page }) %>
     <link rel="icon" type="image/png" href="/favicon.png" />
     <link rel="stylesheet" href="/css/your.css" />
     <style>

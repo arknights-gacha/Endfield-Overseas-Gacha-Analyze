@@ -6,6 +6,8 @@
 
 # Copyright item
 public/*
+# robots.txt 是我們自己寫的設定，不是官方資產，進版控
+!public/robots.txt
 
 # Logs
 logs
