@@ -53,6 +53,11 @@ node Firebase-endfieldgacha/scripts/pool-type-watch.js  # 官方角色紀錄頁�
 ### 核心架構決策 (Architecture Decisions)
 1.  **無狀態架構與隱私優先**：伺服器端不保存憑證。抓取需要跨請求續傳（`selectRole` 必須搶在 Hosting 的 60 秒逾時前回應，慢速爬取交給 `/fetch-logs`），所以授權憑證存放在**已簽章的 httpOnly `__session` cookie**，而非資料庫或 Function 實例的記憶體 —— 這同時保證任何 instance 都能接手（真正的無狀態），且頁面 JS 讀不到。抓取完成後由 `/check-ready` 清除。
 2.  **角色識別 (Role-based Indexing)**：由於 Gryphline 帳號支援跨服多角色，資料庫索引與快取機制必須使用 `data-list-bindingList-roles-[角色]-roleId`（10 位數字，例如 `4xxxxxxxxx`）作為主鍵，而非頂層的帳號 UID。
+3.  **整頁的捲動條（P6-1）**：統計頁 `functions/views/index.ejs` 的 `<head>` 從 jsDelivr 載入共用 repo [`arknights-gacha/gacha-analyze-common`](https://github.com/arknights-gacha/gacha-analyze-common) 的 `scrollbar.js`，鎖定 tag 並加上 `integrity`。它是鷹角官網捲動條的 vanilla JS 版，外觀全部用 `your.css` 已有的官方 class，共用 repo 裡不放 CSS。`html` 是 `overflow: hidden`，實際捲動的是 `body`，所以捲動條掛在整頁，軌道從頁首 `.n9kTOc` 的下緣開始。這是本站唯一從 jsDelivr 載入的東西。
+    *   **升版**：共用 repo 發新 tag 之後，三站的 `index.ejs` 都要改 tag 和 `integrity`，再部署。`integrity` 要用 jsDelivr 實際提供的檔案計算（流程見共用 repo 的 `agent.md`）。
+    *   **[CRITICAL] tag 不能移動或重打**：jsDelivr 會永久保存每個 tag 第一次抓到的內容。tag 移動之後 `integrity` 對不上，瀏覽器就不執行它，捲動條會消失。有問題一律在共用 repo 發新版。
+    *   載入失敗（jsDelivr 連不上、被擋、`integrity` 不符）只是沒有捲動條。初始化那段用 `if (window.GachaScrollbar)` 判斷，頁面其他功能不受影響。
+    *   原生捲軸：Chromium、Safari 的被官方 CSS 藏起來；Firefox 的刻意保留，所以 Firefox 上會同時看到兩條。
 
 ---
 
