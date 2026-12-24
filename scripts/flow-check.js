@@ -9,6 +9,7 @@
  *   * 互斥檔得住重新整理造成的重複抓取
  *   * uid consistency check 擋得住不屬於該權杖的 roleId
  *   * 重構尋訪（角色與武器兩側）都被抓取並正確標記 poolType
+ *   * 抓取失敗時 /check-ready 回報失敗，不會把舊資料當成完成；已經抓完的登入不會重抓（2026-12-24）
  *
  * 前置：需要 functions/ 的相依套件
  *   npm --prefix Firebase-endfieldgacha/functions install
@@ -47,7 +48,7 @@ adminMock.firestore.FieldValue = { delete: () => FV_DELETE };
 
 // ---------- mock Gryphline ----------
 const OAUTH = 'OAUTH_' + 'x'.repeat(234);     // 實測 240 字元
-let bindingCalls = 0, recordCalls = 0;
+let bindingCalls = 0, recordCalls = 0, failRecords = false;
 const axiosMock = {
     post: async (url) => {
         if (url.includes('oauth2/v2/grant')) return { data: { status: 0, data: { token: OAUTH } } };
@@ -66,6 +67,7 @@ const axiosMock = {
             { poolId: 'weponbox_1_5_1', poolName: '幽寒申領', poolType: 'normal', online: true } ] } };
         if (url.includes('/api/record/')) {
             recordCalls++;
+            if (failRecords) throw new Error('mock record failure');
             const pt = cfg.params.pool_type;
             if (cfg.params.seq_id) return { data: { code: 0, data: { list: [], hasMore: false } } };
             const mk = (o) => Object.assign({ seqId: String(recordCalls * 10), gachaTs: '1760000000000',
@@ -117,7 +119,8 @@ function req(method, p, body) {
 }
 
 let fails = 0;
-const ck = (n, cond, extra='') => { console.log(`  ${cond ? '✅' : '❌'} ${n}${cond ? '' : ' ' + extra}`); if (!cond) fails++; };
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));   // 讓前後兩步的 Date.now() 不會落在同一毫秒
+const ck =(n, cond, extra='') => { console.log(`  ${cond ? '✅' : '❌'} ${n}${cond ? '' : ' ' + extra}`); if (!cond) fails++; };
 
 (async () => {
     await new Promise(r => server.listen(0, r));
@@ -183,6 +186,57 @@ const ck = (n, cond, extra='') => { console.log(`  ${cond ? '✅' : '❌'} ${n}$
     const r6 = await req('POST', '/fetch-logs');
     ck('回應 403', r6.status === 403, `${r6.status} ${r6.body}`);
     ck('未寫入受害者的 logs', !STORE['endfieldUsers/9999999999/data/logs']);
+
+    const relogin = async () => {
+        cookie = '';
+        await sleep(5);
+        await req('POST', '/login', { method: 'accountToken', accountToken: 'ACCT_TOKEN' });
+        await req('POST', '/login', { method: 'selectRole', uid: '209648341', roleId: '4677200022', serverId: '2', serverName: 'Asia', nickName: 'tester' });
+        await sleep(5);
+    };
+
+    console.log('\n[I] 抓取失敗：/check-ready 要回報失敗，不能把舊資料當成完成');
+    await relogin();
+    await req('POST', '/fetch-logs');                       // 先成功一次：以前抓成功過的帳號（lastFetchedAt > 0）才會被誤報
+    await relogin();
+    failRecords = true;
+    const r7 = await req('POST', '/fetch-logs');            // 正式環境超過 60 秒時，瀏覽器早已拿到 504、在輪詢 /check-ready
+    failRecords = false;
+    ck('抓取失敗回 500', r7.status === 500, `${r7.status} ${r7.body}`);
+    const info7 = STORE['endfieldUsers/4677200022'].info;
+    ck('寫下 fetchFailedAt，fetchStartedAt 沒有被寫回 0', info7.fetchStartedAt > 0 && info7.fetchFailedAt >= info7.fetchStartedAt, JSON.stringify(info7));
+    const r8 = JSON.parse((await req('GET', '/check-ready')).body);
+    ck('/check-ready 回 failed，不是 ready', r8.failed === true && r8.ready === false, JSON.stringify(r8));
+    ck('cookie 仍有 pending（「重新嘗試」可以直接再抓）', decodeURIComponent(cookie).includes('"pending"'));
+    await sleep(5);
+    const rcI = recordCalls;
+    const r9 = await req('POST', '/fetch-logs');
+    ck('失敗後立刻重試：互斥放行並重新抓取', r9.status === 200 && !JSON.parse(r9.body).inProgress && recordCalls > rcI, r9.body);
+
+    console.log('\n[J] 抓完之後才重新打開等待頁：直接完成，不再重抓');
+    await relogin();
+    const withPending = cookie;
+    await req('POST', '/fetch-logs');                       // 慢路徑：清掉 pending 的 Set-Cookie 被 Hosting 換成 504，送不到瀏覽器
+    cookie = withPending;
+    const rcJ = recordCalls;
+    const r10 = await req('POST', '/fetch-logs');
+    ck('回「已經完成」', r10.status === 200 && JSON.parse(r10.body).message === 'already done', r10.body);
+    ck('沒有發出新的 record 請求', recordCalls === rcJ, `${rcJ}->${recordCalls}`);
+    ck('cookie 已清掉 pending', !decodeURIComponent(cookie).includes('"pending"'));
+
+    console.log('\n[K] /check-ready 不把上一次登入的完成當成這一次');
+    await relogin();
+    const r11 = JSON.parse((await req('GET', '/check-ready')).body);
+    ck('這次還沒開始抓：不是 ready、也不是 failed', r11.ready === false && !r11.failed, JSON.stringify(r11));
+
+    console.log('\n[L] 2026-12-24 以前發的 pending（沒有 since）：照舊重新抓取');
+    const oldPending = 'j:' + JSON.stringify({ roleId: '4677200022', pending: { uid: '209648341', serverId: '2', oauthToken: OAUTH } });
+    cookie = '__session=' + encodeURIComponent('s:' + signed.sign(oldPending, 'firebase-arknights-secret'));
+    const rcL = recordCalls;
+    const r12 = await req('POST', '/fetch-logs');
+    ck('回應 200 並重新抓取', r12.status === 200 && recordCalls > rcL, r12.body);
+    const r13 = JSON.parse((await req('GET', '/check-ready')).body);
+    ck('/check-ready 回 ready', r13.ready === true, JSON.stringify(r13));
 
     console.log('\n[H] 稽核：所有 Firestore 寫入都不得包含權杖');
     // 紀錄是壓縮後的位元組，不解開就搜不到混在紀錄裡的權杖

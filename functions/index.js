@@ -92,8 +92,12 @@ const { readSession, getSession, setSession, clearSession } = createSession({ ke
 
 // 判定「這次抓取已經死了」的門檻。必須略大於 Function 的 timeoutSeconds(300)，否則會在
 // 抓取還在正常進行時就宣告失敗，並提前放開下面的互斥鎖而導致並行抓取。
-// 一般錯誤會由 /fetch-logs 的 catch 把 fetchStartedAt 歸零以便立即重試，
+// 一般錯誤會由 /fetch-logs 的 catch 寫下 fetchFailedAt，互斥立刻放行、/check-ready 回報失敗，
 // 所以這個等待只會發生在 Function 被硬砍（逾時／OOM）、catch 根本沒執行的情況。
+//
+// info 裡的三個時間戳（毫秒）：fetchStartedAt 開始、lastFetchedAt 完成、fetchFailedAt 失敗。
+// pending.since 是 selectRole 的時間：只有它之後的完成、失敗才算「這次登入」的結果。
+// 2026-12-24 以前發的 pending 沒有 since，當成 0（和以前一樣只比三個時間戳）
 const FETCH_STALE_MS = 320 * 1000;
 
 app.get('/', async (req, res) => {
@@ -205,7 +209,7 @@ app.post('/login', async (req, res) => {
             }, { merge: true });
             
             // 權杖留在 cookie 裡跨請求存活，並 redirect FAST（搶在 Hosting 的 60s 逾時之前）
-            setSession(res, { roleId, pending: { uid, serverId, oauthToken } });
+            setSession(res, { roleId, pending: { uid, serverId, oauthToken, since: Date.now() } });
             return res.redirect('/loading');
         } else if (method === 'existing') {
             const roleId = req.body.uid;
@@ -262,15 +266,24 @@ app.post('/fetch-logs', async (req, res) => {
         if (!userDoc.exists) return res.status(404).json({ error: 'user not found' });
         
         const info = userDoc.data().info || {};
+        const startedAt = info.fetchStartedAt || 0;
+        const fetchedAt = info.lastFetchedAt || 0;
+        const failedAt = info.fetchFailedAt || 0;
+        
+        // 這次登入的抓取已經跑完了（慢路徑：等待頁在抓取途中被關掉，或清掉 pending 的回應被 Hosting 換成 504）：
+        // 不用再抓一次，清掉 cookie 裡的權杖就好
+        if (pending.since && fetchedAt >= pending.since) {
+            setSession(res, { roleId });
+            return res.json({ success: true, message: 'already done' });
+        }
         
         // 互斥：抓取一次可能超過 60 秒，而 Hosting 會在 60 秒回 504 —— 使用者可能因此重新整理或重試。
         // 沒有這道檢查的話，重新整理 /loading 會讓第二次抓取與第一次並行，
         // 打向官方 API 的頻率加倍（每頁之間已經沒有休息，見 utils.js），也讓撞上 Function 逾時的機率翻倍。
         // 這是 best-effort 的保護而非分散式鎖（同時抵達的兩個請求仍可能都讀到舊值），
         // 對這個場景足夠 —— 要擋的是使用者重新整理頁面，不是高併發。
-        const startedAt = info.fetchStartedAt || 0;
-        const fetchedAt = info.lastFetchedAt || 0;
-        const inProgress = startedAt > fetchedAt && (Date.now() - startedAt) < FETCH_STALE_MS;
+        // 上一次失敗（fetchFailedAt 比開始新）就放行，使用者可以立刻重試。
+        const inProgress = startedAt > Math.max(fetchedAt, failedAt) && (Date.now() - startedAt) < FETCH_STALE_MS;
         if (inProgress) {
             return res.json({ success: true, inProgress: true, message: 'already running' });
         }
@@ -317,10 +330,13 @@ app.post('/fetch-logs', async (req, res) => {
         return res.json({ success: true });
     } catch (e) {
         console.error('fetch-logs error:', e);
-        // 失敗時把 started 標記清掉（寫回 0），讓使用者可以立刻重試而不用等 150 秒逾時
+        // 失敗時寫下失敗的時間：互斥看到它就放行（使用者可以立刻重試，不用等 FETCH_STALE_MS），
+        // /check-ready 看到它才會回報失敗 —— 超過 60 秒的抓取，瀏覽器早就拿到 504，只能靠輪詢知道結果。
+        // ⚠️ 不要改回「把 fetchStartedAt 寫回 0」（2026-12-24 以前的寫法）：那樣 /check-ready 只剩 lastFetchedAt >= 0 可比，
+        //    以前抓成功過的帳號會被回報成完成，等待頁跳到舊資料、沒有任何錯誤訊息
         try {
             await db.collection('endfieldUsers').doc(roleId).set({
-                info: { fetchStartedAt: 0 }
+                info: { fetchFailedAt: Date.now() }
             }, { merge: true });
         } catch (ignore) {}
         return res.status(500).json({ error: e.message });
@@ -341,8 +357,11 @@ app.get('/check-ready', async (req, res) => {
         const info = userDoc.data().info || {};
         const startedAt = info.fetchStartedAt || 0;
         const fetchedAt = info.lastFetchedAt || 0;
+        const failedAt = info.fetchFailedAt || 0;
+        // 只看這次登入：since 之前的完成、失敗、開始都是上一次登入的（pending 已清掉或沒有 since 時是 0）
+        const since = (session.pending && session.pending.since) || 0;
         
-        if (fetchedAt >= startedAt && fetchedAt > 0) {
+        if (fetchedAt > 0 && fetchedAt >= startedAt && fetchedAt >= since) {
             // 完成 —— 順手把 cookie 裡的權杖清掉（這是真正會生效的那一次清除）
             if (session.pending || session.pendingAuth) {
                 setSession(res, { roleId });
@@ -350,8 +369,13 @@ app.get('/check-ready', async (req, res) => {
             return res.json({ ready: true });
         }
         
+        // 失敗：/fetch-logs 的 catch 寫下 fetchFailedAt。權杖留在 cookie 裡，等待頁的「重新嘗試」可以直接再抓
+        if (failedAt > 0 && failedAt >= startedAt && failedAt >= since) {
+            return res.json({ ready: false, failed: true });
+        }
+        
         // 逾時未完成：視為失敗，讓前端停止輪詢並顯示重試，而不是無限轉圈
-        if (startedAt > 0 && (Date.now() - startedAt) >= FETCH_STALE_MS) {
+        if (startedAt > 0 && startedAt >= since && (Date.now() - startedAt) >= FETCH_STALE_MS) {
             return res.json({ ready: false, failed: true });
         }
         
