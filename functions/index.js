@@ -83,24 +83,12 @@ app.use(cookieParser('firebase-arknights-secret'));
 // 所以憑證絕不可進 Firestore，哪怕只是暫存一瞬間。
 // Hosting 只放行 __session 這個 cookie，而實測權杖 240 字元，遠低於 4KB 上限。
 //
-// 抽成函式而不是四處複製 back-compat（台服 index.js 就複製了三次）—— 一處改完全部生效。
-const SESSION_COOKIE_OPTS = { signed: true, httpOnly: true };
-
-function getSession(req, res) {
-    let data = req.signedCookies.__session;
-    if (!data) return null;
-    // 舊 cookie 是裸的 roleId 字串 —— 自動升級成物件，不要讓既有使用者被登出
-    if (typeof data === 'string') {
-        data = { roleId: data };
-        if (res) res.cookie('__session', data, SESSION_COOKIE_OPTS);
-    }
-    if (!data.roleId) return null;
-    return data;
-}
-
-function setSession(res, data) {
-    res.cookie('__session', data, SESSION_COOKIE_OPTS);
-}
+// 讀寫一律經過三站共用的 gacha-analyze-common session.js（P4-2；原本是這裡自己的 getSession／setSession）——
+// 一處改完三站生效，不要在這裡直接讀寫 req.signedCookies.__session。
+// 舊 cookie 是裸的 roleId 字串：讀到時自動升級成 { roleId } 並寫回，不要讓既有使用者被登出。
+// readSession 不檢查 roleId：selectRole 那一步的 pendingAuth 還沒有 roleId，getSession 會回 null。
+const { createSession } = require('gacha-analyze-common/session');
+const { readSession, getSession, setSession, clearSession } = createSession({ key: 'roleId', fromLegacy: (s) => ({ roleId: s }) });
 
 // 判定「這次抓取已經死了」的門檻。必須略大於 Function 的 timeoutSeconds(300)，否則會在
 // 抓取還在正常進行時就宣告失敗，並提前放開下面的互斥鎖而導致並行抓取。
@@ -197,7 +185,7 @@ app.post('/login', async (req, res) => {
             const nickName = req.body.nickName;
             
             // 權杖來自上一步寫進 cookie 的 pendingAuth，不是 req.body
-            const prev = req.signedCookies.__session;
+            const prev = readSession(req);
             const oauthToken = prev && typeof prev === 'object' && prev.pendingAuth
                 ? prev.pendingAuth.oauthToken : null;
             if (!oauthToken) {
@@ -396,7 +384,7 @@ app.get('/export', async (req, res) => {
 });
 
 app.get('/logout', (req, res) => {
-    res.clearCookie('__session');
+    clearSession(res);
     res.redirect('/login');
 });
 

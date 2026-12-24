@@ -59,6 +59,12 @@ node Firebase-endfieldgacha/scripts/pool-type-watch.js  # 官方角色紀錄頁�
     *   載入失敗（jsDelivr 連不上、被擋、`integrity` 不符）只是沒有捲動條。初始化那段用 `if (window.GachaScrollbar)` 判斷，頁面其他功能不受影響。
     *   原生捲軸：Chromium、Safari 的被官方 CSS 藏起來；Firefox 的刻意保留，所以 Firefox 上會同時看到兩條。
     *   **隱私權頁刻意不加**：它沒有載入 `your.css`，沒有官方樣式可用，捲動的是整個視窗，原生捲軸本來就在。新增頁面時，有載入 `your.css` 的才 include 這個片段。
+4.  **登入狀態的 cookie 一律經過共用模組（P4-2）**：`__session` 的讀寫都用共用 repo [`arknights-gacha/gacha-analyze-common`](https://github.com/arknights-gacha/gacha-analyze-common) 的 `session.js`，以 npm 依賴安裝（`functions/package.json` 的 `github:arknights-gacha/gacha-analyze-common#<tag>`）。`index.js` 用 `createSession({ key: 'roleId', fromLegacy })` 設定一次，之後只呼叫 `readSession`、`getSession`、`setSession`、`clearSession`（2026-12 以前是 `index.js` 自己的 `getSession`／`setSession`，P0-9 時寫的，行為相同）。
+    *   **[CRITICAL] 不要直接讀寫 `req.signedCookies.__session` 或 `res.cookie('__session', …)`**：舊 cookie 的升級和 cookie 選項（`{ signed: true, httpOnly: true }`）都集中在模組裡，繞過它就會有某一處忘了升級或漏了 `httpOnly`。簽章仍然由本站的 `cookieParser(secret)` 負責，模組不碰密鑰。
+    *   `readSession` 不檢查 `roleId`：`selectRole` 那一步的 cookie 是 `{ roleId: null, pendingAuth }`，`getSession` 會回 `null`，所以那裡用 `readSession` 取權杖。
+    *   舊的裸字串 cookie（只有 roleId）讀到時會升級成 `{ roleId }` 並寫回，使用者不會被登出。
+    *   **升版**：共用 repo 發新 tag 之後，改 `functions/package.json` 的 tag，在有 `git` 的電腦上執行 `npm --prefix functions install "github:arknights-gacha/gacha-analyze-common#<tag>" --package-lock-only` 更新 lockfile（共用 repo 是 SHA-256 格式，解析 tag 要用 `git`），確認 `git diff functions/package-lock.json` 只變了這一筆，再 `firebase deploy --only functions`。部署時 predeploy 和 Cloud Build 都照 lockfile 安裝，不需要 `git`；GitHub 連不上時那次部署會失敗，線上繼續跑舊版，晚點重試即可。
+    *   **[CRITICAL] tag 不能移動或重打**：lockfile 記的是 tag 當時的 commit，tag 移動之後兩邊就對不上。有問題一律在共用 repo 發新版。
 
 ---
 
@@ -120,7 +126,7 @@ node Firebase-endfieldgacha/scripts/pool-type-watch.js  # 官方角色紀錄頁�
 7.  🔴 **不可違反：憑證絕不可寫入受 BigQuery extension 監聽的文件**
     *   Firebase Console 上的 `firestore-bigquery-export` extension 設定為 `COLLECTION_PATH=endfieldUsers` —— **直接監聽使用者文件**，且 `EXCLUDE_OLD_DATA=no`。
     *   寫進受監聽文件的任何欄位都是**永久的**：changelog 的 `old_data` 連被刪掉的欄位都會保留，`FieldValue.delete()` 救不回來。
-    *   所以 `endfieldUsers/{roleId}` 只能放不敏感內容（`info` 與 `fetchStartedAt` / `lastFetchedAt` 時間戳）。憑證一律走 `__session` cookie（`index.js` 的 `getSession` / `setSession`）。
+    *   所以 `endfieldUsers/{roleId}` 只能放不敏感內容（`info` 與 `fetchStartedAt` / `lastFetchedAt` 時間戳）。憑證一律走 `__session` cookie（共用模組 `session.js` 的 `getSession` / `setSession`，見第 2 節「核心架構決策」第 4 點）。
     *   extension 設定由 Firebase Console 管理，**不納入本 repo**（BigQuery 匯出屬於獨立的分析工作流，`.gitignore` 已排除 `extensions/`）。設定快照在工作區的 `datastudio/firestore-bigquery-export.env`，不會自動跟隨 Console，變更後需手動 `firebase ext:export` 同步。任何 `firebase ext:*` 指令都會把 `etags` 寫回 `.firebaserc`，提交前請檢查 `git diff .firebaserc`。
 
 8.  ⚠️ **新增的 API 欄位不可單獨作為演算法依據**
