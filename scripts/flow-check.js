@@ -9,6 +9,7 @@
  *   * 互斥檔得住重新整理造成的重複抓取
  *   * uid consistency check 擋得住不屬於該權杖的 roleId
  *   * 重構尋訪（角色與武器兩側）都被抓取並正確標記 poolType
+ *   * selectRole 先向官方確認角色屬於這個權杖，寫進 Firestore 的是官方的值，不是表單的（2026-12-24）
  *   * 抓取失敗時 /check-ready 回報失敗，不會把舊資料當成完成；已經抓完的登入不會重抓（2026-12-24）
  *
  * 前置：需要 functions/ 的相依套件
@@ -48,7 +49,7 @@ adminMock.firestore.FieldValue = { delete: () => FV_DELETE };
 
 // ---------- mock Gryphline ----------
 const OAUTH = 'OAUTH_' + 'x'.repeat(234);     // 實測 240 字元
-let bindingCalls = 0, recordCalls = 0, failRecords = false;
+let bindingCalls = 0, recordCalls = 0, failRecords = false, failBinding = false;
 const axiosMock = {
     post: async (url) => {
         if (url.includes('oauth2/v2/grant')) return { data: { status: 0, data: { token: OAUTH } } };
@@ -58,6 +59,7 @@ const axiosMock = {
     get: async (url, cfg) => {
         if (url.includes('binding_list')) {
             bindingCalls++;
+            if (failBinding) return { data: { status: 1, msg: 'mock token expired' } };
             return { data: { status: 0, data: { list: [{ appCode: 'endfield', bindingList: [
                 { uid: '209648341', roles: [{ roleId: '4677200022', serverId: 2, serverName: 'Asia', nickName: 'tester', level: 60 }] }
             ] }] } } };
@@ -187,11 +189,11 @@ const ck =(n, cond, extra='') => { console.log(`  ${cond ? '✅' : '❌'} ${n}${
     ck('回應 403', r6.status === 403, `${r6.status} ${r6.body}`);
     ck('未寫入受害者的 logs', !STORE['endfieldUsers/9999999999/data/logs']);
 
-    const relogin = async () => {
+    const relogin = async (form = {}) => {
         cookie = '';
         await sleep(5);
         await req('POST', '/login', { method: 'accountToken', accountToken: 'ACCT_TOKEN' });
-        await req('POST', '/login', { method: 'selectRole', uid: '209648341', roleId: '4677200022', serverId: '2', serverName: 'Asia', nickName: 'tester' });
+        await req('POST', '/login', { method: 'selectRole', uid: '209648341', roleId: '4677200022', serverId: '2', serverName: 'Asia', nickName: 'tester', ...form });
         await sleep(5);
     };
 
@@ -237,6 +239,35 @@ const ck =(n, cond, extra='') => { console.log(`  ${cond ? '✅' : '❌'} ${n}${
     ck('回應 200 並重新抓取', r12.status === 200 && recordCalls > rcL, r12.body);
     const r13 = JSON.parse((await req('GET', '/check-ready')).body);
     ck('/check-ready 回 ready', r13.ready === true, JSON.stringify(r13));
+
+    console.log('\n[M] selectRole 送別人的 roleId：退回登入頁，什麼都不寫');
+    const victim = 'endfieldUsers/9999999999';
+    STORE[victim] = { info: { roleId: '9999999999', nickName: 'victim' } };
+    const wM = WRITES.length, bM = bindingCalls;
+    await relogin({ roleId: '9999999999', nickName: 'hacked' });
+    ck('向官方查了一次角色清單（列出角色那一步之外）', bindingCalls === bM + 2, `${bM}->${bindingCalls}`);
+    ck('沒有任何寫入，對方的暱稱沒有被改', WRITES.length === wM && STORE[victim].info.nickName === 'victim', JSON.stringify(STORE[victim]));
+    ck('cookie 沒有登入成對方', !decodeURIComponent(cookie).includes('9999999999'));
+    const r14 = await req('POST', '/login', { method: 'selectRole', roleId: '9999999999' });
+    ck('登入頁說明原因', r14.status === 200 && r14.body.includes('這個角色不屬於此 Token 的帳號'), `${r14.status} ${r14.loc}`);
+    const r15 = await req('GET', '/');
+    ck('打不開對方的統計頁', r15.status === 302 && r15.loc === '/login', `${r15.status} ${r15.loc}`);
+
+    console.log('\n[N] 表單的其他欄位被改過：寫進 Firestore 的仍是官方的值');
+    await relogin({ uid: '1', serverId: '3', serverName: 'fake', nickName: 'hacked' });
+    const own = WRITES[WRITES.length - 1].data.info;
+    ck('暱稱、伺服器、uid 都是官方的，serverId 維持字串', own.nickName === 'tester' && own.serverName === 'Asia' && own.serverId === '2' && own.uid !== '1', JSON.stringify(own));
+    ck('cookie 的 pending 也是官方的', /"serverId":"2"/.test(decodeURIComponent(cookie)) && !decodeURIComponent(cookie).includes('"uid":"1"'));
+
+    console.log('\n[O] 向官方查詢失敗（例如權杖過期）：退回登入頁，什麼都不寫');
+    cookie = '';
+    await req('POST', '/login', { method: 'accountToken', accountToken: 'ACCT_TOKEN' });
+    const wO = WRITES.length;
+    failBinding = true;
+    const r16 = await req('POST', '/login', { method: 'selectRole', roleId: own.roleId });
+    failBinding = false;
+    ck('登入頁說明原因，沒有英文錯誤', r16.status === 200 && r16.body.includes('無法向官方確認角色') && !r16.body.includes('Binding list failed'), `${r16.status} ${r16.loc}`);
+    ck('沒有任何寫入', WRITES.length === wO);
 
     console.log('\n[H] 稽核：所有 Firestore 寫入都不得包含權杖');
     // 紀錄是壓縮後的位元組，不解開就搜不到混在紀錄裡的權杖

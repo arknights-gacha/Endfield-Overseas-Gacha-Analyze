@@ -134,43 +134,18 @@
           <% roles.forEach(function(role, idx) { %>
             <div style="margin-bottom: 1rem; padding: 1rem; border: 1px solid #1bd1fe; border-radius: 0.25rem; cursor: pointer;">
                 <label style="display: flex; align-items: center; cursor: pointer; width: 100%;">
-                    <input type="radio" name="selectedRoleIndex" value="<%= idx %>" required <%= idx === 0 ? 'checked' : '' %> style="margin-right: 1rem;">
+                    <input type="radio" name="roleId" value="<%= role.roleId %>" required <%= idx === 0 ? 'checked' : '' %> style="margin-right: 1rem;">
                     <div>
                         <div style="font-weight: bold; color: #f7ff00;"><%= role.nickName %> (Lv.<%= role.level %>)</div>
                         <div style="color: #ccc; font-size: 0.9em;">伺服器：<%= role.serverName %> | UID：<%= role.roleId %></div>
                     </div>
                 </label>
-                <!-- Hidden inputs dynamically set by JS or handled on backend. Actually it's easier to use JSON string for the value. -->
             </div>
           <% }); %>
-          <!-- We can inject a script to map the index to actual hidden inputs on submit -->
-          <div id="selectedRolePayload"></div>
           <button type="submit" class="submit-btn" id="startFetchBtn">
             開始抓取資料
           </button>
         </form>
-        <script>
-            const rolesData = <%- JSON.stringify(roles) %>;
-            document.getElementById('startFetchBtn').addEventListener('click', function(e) {
-                const radios = document.getElementsByName('selectedRoleIndex');
-                let selectedIdx = 0;
-                for (let r of radios) {
-                    if (r.checked) {
-                        selectedIdx = parseInt(r.value, 10);
-                        break;
-                    }
-                }
-                const selectedRole = rolesData[selectedIdx];
-                const container = document.getElementById('selectedRolePayload');
-                container.innerHTML = `
-                    <input type="hidden" name="uid" value="${selectedRole.uid}" />
-                    <input type="hidden" name="roleId" value="${selectedRole.roleId}" />
-                    <input type="hidden" name="serverId" value="${selectedRole.serverId}" />
-                    <input type="hidden" name="serverName" value="${selectedRole.serverName}" />
-                    <input type="hidden" name="nickName" value="${selectedRole.nickName}" />
-                `;
-            });
-        </script>
       </div>
       <% } else { %>
       <!-- 方法一：Account Token -->

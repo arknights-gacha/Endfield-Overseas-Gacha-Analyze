@@ -178,16 +178,10 @@ app.post('/login', async (req, res) => {
             // roleId 還不知道（使用者下一步才選），所以先用 pendingAuth 暫存。
             setSession(res, { roleId: null, pendingAuth: { oauthToken } });
             
-            // Pass it to the view so the user can select（表單只送 roleId/serverId 等非敏感欄位）
+            // Pass it to the view so the user can select（表單只送 roleId，其他欄位由 selectRole 向官方重新取得）
             return res.render('login', { flash: null, roles: roles, page: 'login' });
             
         } else if (method === 'selectRole') {
-            const uid = req.body.uid;
-            const roleId = req.body.roleId;
-            const serverId = req.body.serverId;
-            const serverName = req.body.serverName;
-            const nickName = req.body.nickName;
-            
             // 權杖來自上一步寫進 cookie 的 pendingAuth，不是 req.body
             const prev = readSession(req);
             const oauthToken = prev && typeof prev === 'object' && prev.pendingAuth
@@ -196,6 +190,26 @@ app.post('/login', async (req, res) => {
                 return res.render('login', { flash: '登入階段已逾時，請重新貼上 Token。', roles: null, page: 'login' });
             }
             
+            // 表單的 roleId 是瀏覽器送來的，可以改成別人的角色，所以先問官方這個權杖名下有哪些角色：
+            // 不在裡面就退回登入頁，什麼都不寫。寫進 Firestore 的欄位也一律用官方回傳的值，不看表單。
+            // 成本是每次登入多 1 個請求。/fetch-logs 的 uid consistency check 仍然要保留：cookie 可以偽造，不能只靠這裡。
+            let role;
+            try {
+                const ownedRoles = await fetchBindingRoles(oauthToken);
+                role = ownedRoles.find(r => String(r.roleId) === String(req.body.roleId));
+            } catch (e) {
+                // 只記 message：axios 的錯誤物件帶著請求參數，裡面有權杖
+                console.error('selectRole binding list error:', e.message);
+                return res.render('login', { flash: '無法向官方確認角色，請重新貼上 Token 再試一次。', roles: null, page: 'login' });
+            }
+            if (!role) {
+                console.warn('selectRole rejected: role does not belong to this token');
+                return res.render('login', { flash: '這個角色不屬於此 Token 的帳號，請重新貼上 Token。', roles: null, page: 'login' });
+            }
+            // 維持字串，和以前由表單送來時存的格式相同
+            const [uid, roleId, serverId, serverName, nickName] =
+                [role.uid, role.roleId, role.serverId, role.serverName, role.nickName].map(v => String(v ?? ''));
+
             console.log(`Selected roleId: ${roleId}, uid: ${uid}, serverId: ${serverId}`);
             
             // Firestore 只存不敏感的資訊 —— 絕不含權杖。

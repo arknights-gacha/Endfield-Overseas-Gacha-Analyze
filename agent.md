@@ -27,6 +27,7 @@
 *   **（2026-12-16）P1-9 時間顯示與公告框**：頁面上的時間改由 `gachaTs` 換算成角色所在伺服器的時間：`serverId` `2`（Asia）UTC+8、`3`（Americas / Europe）UTC-5，都是固定位移；`info` 沒有 `serverId` 時看 roleId 第一碼（`4` Asia、`6` Americas / Europe），都對不上用 UTC（`utils.js` 的 `serverUtcOffset`）。統計資訊最後新增注意事項區塊註明。存進資料庫和 `/export` 匯出的 `time` 一律是 UTC，欄位定義見 README 的「Data Format / 資料格式」。Function 和本機模擬器都跑在 UTC，不要用 `getHours()` 等本地時間函式產生給人看的時間。公告框（`.x82bAA .ab1yWq`）改由 CSS 補丁 `diff.txt` 跟著內容長高：一個區塊用一個框就好，不要再為了框高把內容切成好幾個框；要改官方 CSS 時改 `diff.txt`（`asset_download.sh` 會套用它），不要只改不進版控的 `public/css/your.css`。
 *   **（2026-12-20）P2-12 卡池型態監控**：新增 `scripts/pool-type-watch.js` 和 `.github/workflows/pool-type-watch.yml`，每天比對官方角色紀錄頁前端 JS 裡的卡池型態和 `CHAR_POOL_TYPES`，出現新型態就讓 workflow 失敗、GitHub 寄信通知（見第 4 節第 4、6 點）。只是監控，不部署任何東西。
 *   **（2026-12-24）抓取失敗的回報**：`/fetch-logs` 失敗時寫下 `info.fetchFailedAt`（毫秒），不再把 `fetchStartedAt` 寫回 0。舊寫法讓 `/check-ready` 只剩 `lastFetchedAt >= 0` 可比：抓取超過 60 秒後才失敗時，以前抓成功過的帳號會被回報成完成，等待頁跳到舊資料、沒有任何錯誤。`pending` 另外多一個 `since`（`selectRole` 的時間），只有它之後的完成、失敗才算這次登入的結果；已經抓完的登入重新打開等待頁時直接完成，不再重抓。之前發的 `pending` 沒有 `since`，行為和以前一樣。`scripts/flow-check.js` 的 `[I]`～`[L]` 測這些情況。
+*   **（2026-12-24）選角色時先向官方確認**：`selectRole` 以前直接採用表單送來的角色資料，要到 `/fetch-logs` 才驗證。現在先用 `fetchBindingRoles` 取得這個權杖名下的角色：表單的 `roleId` 不在裡面就退回登入頁，什麼都不寫；寫進 `info` 和 `pending` 的欄位一律用官方回傳的值，登入頁的表單因此只送 `roleId`。每次登入多 1 個請求。`/fetch-logs` 的 uid consistency check 仍然保留，因為 cookie 可以偽造。`scripts/flow-check.js` 的 `[M]`～`[O]` 測這些情況。
 
 **本機驗證腳本**（`scripts/`，在工作區根目錄執行）：
 ```bash
