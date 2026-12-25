@@ -17,6 +17,7 @@ const {
     withUtcTime
 } = require('./utils');
 const { decodeLogs, encodeLogs } = require('./logstore');
+const crypto = require('crypto');
 
 admin.initializeApp();
 const db = admin.firestore();
@@ -87,8 +88,44 @@ app.use(cookieParser('firebase-arknights-secret'));
 // 一處改完三站生效，不要在這裡直接讀寫 req.signedCookies.__session。
 // 舊 cookie 是裸的 roleId 字串：讀到時自動升級成 { roleId } 並寫回，不要讓既有使用者被登出。
 // readSession 不檢查 roleId：selectRole 那一步的 pendingAuth 還沒有 roleId，getSession 會回 null。
+// 帳號已上鎖時多一把 lockKey（見下面的資料上鎖）。
 const { createSession } = require('gacha-analyze-common/session');
 const { readSession, getSession, setSession, clearSession } = createSession({ key: 'roleId', fromLegacy: (s) => ({ roleId: s }) });
+
+// 資料上鎖（P2-3，和台服的 P6-20 同一套）：上鎖時產生一把隨機鑰匙存進 info.Key，和 info.Lock（上鎖的 Google 帳號的
+// Firebase uid）在同一份文件。帳號已上鎖時，session 的 lockKey 要等於 info.Key 才看得到統計頁、/export，也才能解鎖；
+// 解鎖不用再登入 Google。拿得到鑰匙的只有：上鎖的人、/login_locked 通過 Google 驗證的人、用官方憑證登入的人（selectRole
+// 向官方確認過角色屬於這個權杖）。
+// [CRITICAL] info.Lock 不能放進 cookie：同一個 Google 帳號可以鎖好幾個角色，拿到它就等於拿到其他角色的通行碼。
+// 鑰匙也不能出現在 log、錯誤訊息或頁面上
+function newLockKey() {
+    return crypto.randomBytes(32).toString('base64url');
+}
+
+function lockKeyMatches(info, session) {
+    if (typeof info.Key !== 'string' || typeof session.lockKey !== 'string') return false;
+    const expected = Buffer.from(info.Key);
+    const given = Buffer.from(session.lockKey);
+    return expected.length === given.length && crypto.timingSafeEqual(expected, given);
+}
+
+// 取出已上鎖帳號的鑰匙；帳號沒上鎖時回傳 null。上鎖一定會同時寫 Lock 和 Key，萬一只有 Lock 就補一把，
+// 不然誰都打不開；用 transaction 讓同時進來的請求只產生一把
+async function getOrCreateLockKey(userDocRef) {
+    return db.runTransaction(async (t) => {
+        const doc = await t.get(userDocRef);
+        const info = (doc.exists && doc.data().info) || {};
+        if (!info.Lock) return null;
+        if (typeof info.Key === 'string' && info.Key) return info.Key;
+        const key = newLockKey();
+        t.update(userDocRef, { 'info.Key': key });
+        return key;
+    });
+}
+
+function sessionFor(roleId, lockKey) {
+    return lockKey ? { roleId, lockKey } : { roleId };
+}
 
 // 判定「這次抓取已經死了」的門檻。必須略大於 Function 的 timeoutSeconds(300)，否則會在
 // 抓取還在正常進行時就宣告失敗，並提前放開下面的互斥鎖而導致並行抓取。
@@ -114,6 +151,9 @@ app.get('/', async (req, res) => {
         }
         
         let info = userDoc.data().info || {};
+        if (info.Lock && !lockKeyMatches(info, session)) {
+            return res.render('auth_prompt', { method: 'reauth', uid: roleId, logs: null, flash: '您的授權已過期或資料已上鎖，請重新驗證' });
+        }
         let nickname = info.nickName || roleId;
         let serverName = info.serverName || '';
         
@@ -132,6 +172,7 @@ app.get('/', async (req, res) => {
             nickname: nickname,
             serverName: serverName,
             uid: roleId,
+            isLocked: !!info.Lock,
             operatorImages: operatorImages,
             weaponImages: weaponImages,
             displayTime: displayTime,
@@ -216,20 +257,28 @@ app.post('/login', async (req, res) => {
             // ⚠️ 刻意不在這裡寫 fetchStartedAt：那會讓緊接著的第一次 /fetch-logs
             //    被下方的互斥檢查誤判為「已在進行中」而完全不抓取。
             //    開始標記只由真正開始抓取的 /fetch-logs 自己寫。
-            await db.collection('endfieldUsers').doc(roleId).set({
+            const userDocRef = db.collection('endfieldUsers').doc(roleId);
+            await userDocRef.set({
                 info: { uid, roleId, serverId, serverName, nickName },
                 // 確保文件內沒有 pendingFetch 欄位：憑證不可進 Firestore（見 agent.md 不可違反原則 7）
                 pendingFetch: FieldValue.delete()
             }, { merge: true });
             
+            // 官方已經確認角色是自己的：已上鎖時直接給鑰匙，不管鎖是誰上的都能解開。
+            // 只能在這裡給：/fetch-logs 超過 60 秒時 Set-Cookie 送不到瀏覽器，/check-ready 又不驗證權杖
+            const lockKey = await getOrCreateLockKey(userDocRef);
+
             // 權杖留在 cookie 裡跨請求存活，並 redirect FAST（搶在 Hosting 的 60s 逾時之前）
-            setSession(res, { roleId, pending: { uid, serverId, oauthToken, since: Date.now() } });
+            setSession(res, { ...sessionFor(roleId, lockKey), pending: { uid, serverId, oauthToken, since: Date.now() } });
             return res.redirect('/loading');
         } else if (method === 'existing') {
             const roleId = req.body.uid;
             const userDoc = await db.collection('endfieldUsers').doc(roleId).get();
             if (userDoc.exists) {
-                setSession(res, { roleId });
+                if ((userDoc.data().info || {}).Lock) {
+                    return res.render('auth_prompt', { method: 'existing', uid: roleId, logs: null, flash: null });
+                }
+                setSession(res, sessionFor(roleId, null));
                 return res.redirect('/');
             } else {
                 return res.render('login', { flash: '找不到該 ID 的紀錄', roles: null, page: 'login' });
@@ -242,18 +291,22 @@ app.post('/login', async (req, res) => {
                 return res.status(400).send('請提供有效的 ID');
             }
             if (logs && Array.isArray(logs)) {
-                const logsDocRef = db.collection('endfieldUsers').doc(roleId).collection('data').doc('logs');
-                await db.collection('endfieldUsers').doc(roleId).set({ info: { roleId: roleId, nickName: roleId } }, { merge: true });
-                await logsDocRef.set(encodeLogs(logs));
+                const userDocRef = db.collection('endfieldUsers').doc(roleId);
+                const userDoc = await userDocRef.get();
+                if (userDoc.exists && (userDoc.data().info || {}).Lock) {
+                    return res.render('auth_prompt', { method: 'upload', uid: roleId, logs: logs, flash: null });
+                }
+                await userDocRef.set({ info: { roleId: roleId, nickName: roleId } }, { merge: true });
+                await userDocRef.collection('data').doc('logs').set(encodeLogs(logs));
                 
-                setSession(res, { roleId });
+                setSession(res, sessionFor(roleId, null));
                 return res.redirect('/');
             } else {
                 return res.status(400).send('請提供 ID 與檔案格式錯誤');
             }
         }
     } catch (e) {
-        console.error(e);
+        console.error(e.stack || e); // 不印整個錯誤物件：axios 的錯誤帶著請求參數和標頭，權杖會進 Cloud Logging
         return res.render('login', { flash: e.toString(), roles: null, page: 'login' });
     }
 });
@@ -274,6 +327,7 @@ app.post('/fetch-logs', async (req, res) => {
     // 權杖來自 cookie，不是 Firestore
     const pending = session.pending;
     if (!pending) return res.json({ success: true, message: 'already done' });
+    const doneSession = sessionFor(roleId, session.lockKey); // 清掉權杖、保留鑰匙
     
     try {
         const userDoc = await db.collection('endfieldUsers').doc(roleId).get();
@@ -287,7 +341,7 @@ app.post('/fetch-logs', async (req, res) => {
         // 這次登入的抓取已經跑完了（慢路徑：等待頁在抓取途中被關掉，或清掉 pending 的回應被 Hosting 換成 504）：
         // 不用再抓一次，清掉 cookie 裡的權杖就好
         if (pending.since && fetchedAt >= pending.since) {
-            setSession(res, { roleId });
+            setSession(res, doneSession);
             return res.json({ success: true, message: 'already done' });
         }
         
@@ -309,7 +363,7 @@ app.post('/fetch-logs', async (req, res) => {
         const ownedRoles = await fetchBindingRoles(oauthToken);
         if (!ownedRoles.some(r => String(r.roleId) === String(roleId))) {
             console.warn(`uid consistency check failed for roleId ${roleId}`);
-            setSession(res, { roleId });
+            setSession(res, doneSession);
             return res.status(403).json({ error: 'role does not belong to this token' });
         }
         
@@ -339,11 +393,11 @@ app.post('/fetch-logs', async (req, res) => {
         // 清掉 cookie 裡的權杖。
         // ⚠️ 這個 Set-Cookie 只在 60 秒內跑完的快路徑送得到瀏覽器 —— 慢路徑時
         //    Hosting 早已回了 504。所以 /check-ready 也會做同一件事，那個請求一定送達得了。
-        setSession(res, { roleId });
+        setSession(res, doneSession);
         
         return res.json({ success: true });
     } catch (e) {
-        console.error('fetch-logs error:', e);
+        console.error('fetch-logs error:', e.stack || e); // 同 /login，不印整個錯誤物件
         // 失敗時寫下失敗的時間：互斥看到它就放行（使用者可以立刻重試，不用等 FETCH_STALE_MS），
         // /check-ready 看到它才會回報失敗 —— 超過 60 秒的抓取，瀏覽器早就拿到 504，只能靠輪詢知道結果。
         // ⚠️ 不要改回「把 fetchStartedAt 寫回 0」（2026-12-24 以前的寫法）：那樣 /check-ready 只剩 lastFetchedAt >= 0 可比，
@@ -376,9 +430,9 @@ app.get('/check-ready', async (req, res) => {
         const since = (session.pending && session.pending.since) || 0;
         
         if (fetchedAt > 0 && fetchedAt >= startedAt && fetchedAt >= since) {
-            // 完成 —— 順手把 cookie 裡的權杖清掉（這是真正會生效的那一次清除）
+            // 完成 —— 順手把 cookie 裡的權杖清掉、保留鑰匙（這是真正會生效的那一次清除）
             if (session.pending || session.pendingAuth) {
-                setSession(res, { roleId });
+                setSession(res, sessionFor(roleId, session.lockKey));
             }
             return res.json({ ready: true });
         }
@@ -406,9 +460,19 @@ app.get('/export', async (req, res) => {
     }
     const roleId = session.roleId;
     try {
-        const logsDoc = await db.collection('endfieldUsers').doc(roleId).collection('data').doc('logs').get();
+        const userDocRef = db.collection('endfieldUsers').doc(roleId);
+        const userDoc = await userDocRef.get();
+        if (!userDoc.exists) {
+            return res.status(404).send('找不到紀錄');
+        }
+        const info = userDoc.data().info || {};
+        if (info.Lock && !lockKeyMatches(info, session)) {
+            return res.status(401).send('資料已上鎖，請重新驗證');
+        }
+
+        const logsDoc = await userDocRef.collection('data').doc('logs').get();
         if (!logsDoc.exists) {
-            return res.status(404).send('No logs found.');
+            return res.status(404).send('找不到紀錄');
         }
         const data = logsDoc.data();
         const logs = decodeLogs(data);
@@ -417,13 +481,88 @@ app.get('/export', async (req, res) => {
         res.send(JSON.stringify(withUtcTime(logs), null, 2));
     } catch (e) {
         console.error(e);
-        res.status(500).send('Internal Server Error');
+        res.status(500).send('伺服器錯誤，請稍後再試');
     }
 });
 
 app.get('/logout', (req, res) => {
     clearSession(res);
     res.redirect('/login');
+});
+
+// 「資料已上鎖」頁（auth_prompt）登入 Google 之後送到這裡：是上鎖的那個 Google 帳號才發鑰匙
+app.post('/login_locked', async (req, res) => {
+    const { idToken, uid: roleId, method, logs } = req.body;
+    try {
+        const { uid: authUid } = await admin.auth().verifyIdToken(idToken);
+
+        const userDocRef = db.collection('endfieldUsers').doc(roleId);
+        const userDoc = await userDocRef.get();
+        if (!userDoc.exists) return res.status(404).json({ success: false, error: '找不到該 ID 的紀錄' });
+        if ((userDoc.data().info || {}).Lock !== authUid) {
+            return res.status(403).json({ success: false, error: '帳號授權不符，無法解鎖資料' });
+        }
+
+        if (method === 'upload' && Array.isArray(logs)) {
+            await userDocRef.collection('data').doc('logs').set(encodeLogs(logs));
+        }
+
+        setSession(res, sessionFor(roleId, await getOrCreateLockKey(userDocRef)));
+        return res.json({ success: true, redirect: '/' });
+    } catch (e) {
+        console.error('login_locked error:', e.stack || e);
+        return res.status(401).json({ success: false, error: '驗證失敗' });
+    }
+});
+
+app.post('/api/toggleLock', async (req, res) => {
+    const session = getSession(req, res);
+    if (!session) {
+        return res.status(401).json({ success: false, error: '登入狀態已失效，請重新登入' });
+    }
+    const { roleId } = session;
+    const { idToken, action } = req.body;
+    const userDocRef = db.collection('endfieldUsers').doc(roleId);
+
+    try {
+        if (action === 'lock') {
+            // 上鎖要登入 Google，鎖記在這個 Google 帳號上。不要求官方憑證，所以知道 UID 的人都鎖得了；
+            // 被別人鎖住的帳號用官方憑證登入就能拿到鑰匙解開
+            const { uid: authUid } = await admin.auth().verifyIdToken(idToken);
+            const key = newLockKey();
+            const result = await db.runTransaction(async (t) => {
+                const doc = await t.get(userDocRef);
+                if (!doc.exists) return 'not-found';
+                if ((doc.data().info || {}).Lock) return 'locked';
+                t.update(userDocRef, { 'info.Lock': authUid, 'info.Key': key });
+                return 'ok';
+            });
+            if (result === 'not-found') return res.status(404).json({ success: false, error: '找不到該 ID 的紀錄' });
+            if (result === 'locked') return res.status(400).json({ success: false, error: '資料已經上鎖' });
+            setSession(res, sessionFor(roleId, key));
+            return res.json({ success: true });
+        } else if (action === 'unlock') {
+            // 看得到統計頁（session 的鑰匙等於 info.Key）就能解鎖，不用再登入 Google。
+            // 不能只靠頁面藏按鈕：這個路由誰都能直接呼叫，cookie 也能用上面公開的密鑰偽造
+            const result = await db.runTransaction(async (t) => {
+                const doc = await t.get(userDocRef);
+                if (!doc.exists) return 'not-found';
+                const info = doc.data().info || {};
+                if (!info.Lock) return 'ok'; // 已經解開了（例如在另一個分頁）：結果一樣，當成成功
+                if (!lockKeyMatches(info, session)) return 'denied';
+                t.update(userDocRef, { 'info.Lock': FieldValue.delete(), 'info.Key': FieldValue.delete() });
+                return 'ok';
+            });
+            if (result === 'not-found') return res.status(404).json({ success: false, error: '找不到該 ID 的紀錄' });
+            if (result === 'denied') return res.status(403).json({ success: false, error: '授權不符，請重新登入後再試' });
+            setSession(res, sessionFor(roleId, null));
+            return res.json({ success: true });
+        }
+        return res.status(400).json({ success: false, error: '不明的操作' });
+    } catch (e) {
+        console.error('toggleLock error:', e.stack || e);
+        return res.status(500).json({ success: false, error: '伺服器錯誤：' + (e.message || e) });
+    }
 });
 
 // timeoutSeconds 從 120 提高到 300：一次完整抓取當時約 60-90 秒（約 110 頁 × 2 個請求

@@ -11,6 +11,7 @@
     <link rel="icon" type="image/png" href="/favicon.png" />
     <link rel="stylesheet" href="/css/your.css" />
 <%- include('partials/scrollbar') %>
+<%- include('partials/google-login') %>
     <style>
       .collapsible-content {
         display: none;
@@ -83,6 +84,11 @@
       .recent-gold-item {
         display: flex;
       }
+      /* 頁首選單的框高度固定、只夠放兩項：第三項（資料上鎖）放得下的高度 */
+      .n9kTOc .uUPDec .Uqsjld .MvFHTi > div {
+        height: 1.75rem;
+        line-height: 1.75rem;
+      }
     </style>
   </head>
   <body class="dark-mode" style="background-color: #000000; color: #e0e0e0">
@@ -95,6 +101,12 @@
               <div>
                 <a href="/export" download style="display: block; width: 100%; height: 100%; color: inherit; text-decoration: none;">
                   導出結果
+                </a>
+                <div class="kR9c6i"></div>
+              </div>
+              <div>
+                <a href="javascript:void(0)" onclick="toggleDataLock()" style="display: block; width: 100%; height: 100%; color: inherit; text-decoration: none;">
+                  <%= isLocked ? '資料解鎖' : '資料上鎖' %>
                 </a>
                 <div class="kR9c6i"></div>
               </div>
@@ -179,6 +191,7 @@
           <!-- Sidebar Footer Buttons -->
           <div style="padding: 0 1rem 2rem 1rem; border-top: 1px solid #333; margin-top: 1rem; padding-top: 1.5rem;">
             <a href="/export" download style="display: block; width: 100%; padding: 0.8rem; text-align: center; background: rgba(255,255,255,0.1); color: #fff; text-decoration: none; border-radius: 4px; margin-bottom: 0.8rem; font-weight: bold; transition: background 0.3s;" onmouseover="this.style.background='rgba(255,255,255,0.2)'" onmouseout="this.style.background='rgba(255,255,255,0.1)'">導出結果</a>
+            <a href="javascript:void(0)" onclick="toggleDataLock()" style="display: block; width: 100%; padding: 0.8rem; text-align: center; background: rgba(255,255,255,0.1); color: #fff; text-decoration: none; border-radius: 4px; margin-bottom: 0.8rem; font-weight: bold; transition: background 0.3s;" onmouseover="this.style.background='rgba(255,255,255,0.2)'" onmouseout="this.style.background='rgba(255,255,255,0.1)'"><%= isLocked ? '資料解鎖' : '資料上鎖' %></a>
             <a href="/logout" style="display: block; width: 100%; padding: 0.8rem; text-align: center; background: rgba(27,209,254,0.2); color: #1bd1fe; text-decoration: none; border-radius: 4px; font-weight: bold; transition: background 0.3s;" onmouseover="this.style.background='rgba(27,209,254,0.3)'" onmouseout="this.style.background='rgba(27,209,254,0.2)'">登出</a>
           </div>
         </div>
@@ -631,6 +644,38 @@
         });
       });
     });
+
+    async function toggleDataLock() {
+      const action = '<%= isLocked ? "unlock" : "lock" %>';
+      try {
+          const body = { action };
+          if (action === 'lock') {
+              // 上鎖要登入 Google，鎖記在這個 Google 帳號上
+              body.idToken = await googleIdToken();
+          } else if (!confirm('確定要解除資料鎖嗎？解鎖後，任何知道此 ID 的人都能查看或覆蓋這份紀錄。')) {
+              // 解鎖不用再登入 Google：看得到這一頁就有權限，由伺服器檢查
+              return;
+          }
+
+          const response = await fetch('/api/toggleLock', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(body)
+          });
+          const resData = await response.json();
+          if (resData.success) {
+              alert(action === 'lock' ? '資料已成功上鎖！' : '資料已成功解鎖！');
+              window.location.reload();
+          } else {
+              alert('操作失敗：' + resData.error);
+          }
+      } catch (e) {
+          console.error(e);
+          if (e.code !== 'auth/popup-closed-by-user') {
+              alert('身分驗證失敗：' + (e.message || e));
+          }
+      }
+    }
   </script>
     <!-- Global Footer Menu -->
     <div id="footer-menu-container" style="position: fixed; bottom: 1.5rem; right: 1.5rem; z-index: 99999; font-family: sans-serif; user-select: none;">

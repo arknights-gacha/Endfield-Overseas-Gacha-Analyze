@@ -26,14 +26,15 @@ Module._load = function (request, ...rest) {
 const ROOT = path.resolve(__dirname, '../..');
 const { analyzeLogs, mergeLogs } = require(path.join(ROOT, 'Firebase-endfieldgacha/functions/utils.js'));
 
-const SNAPSHOTS = [
-    'gacha-backup/[2026]ef_visit_logs/bak0421_ef_visit_logs_4677200022.json',
-    'gacha-backup/[2026]ef_visit_logs/ef_bak0519_visit_logs.json',
-];
+// 只寫檔名的開頭（也是 golden 的 key）：完整檔名含有玩家的 roleId，不寫進公開的 repo
+const BACKUPS = path.join(ROOT, 'gacha-backup/[2026]ef_visit_logs');
+const SNAPSHOTS = ['bak0421_ef_visit_logs', 'ef_bak0519_visit_logs'];
 const GOLDEN = path.join(__dirname, 'regression-golden.json');
 
-function load(rel) {
-    const raw = JSON.parse(fs.readFileSync(path.join(ROOT, rel), 'utf8'));
+function load(prefix) {
+    const file = fs.readdirSync(BACKUPS).find(f => f.startsWith(prefix) && f.endsWith('.json'));
+    if (!file) throw new Error(`找不到備份 ${prefix}*.json`);
+    const raw = JSON.parse(fs.readFileSync(path.join(BACKUPS, file), 'utf8'));
     return Array.isArray(raw) ? raw : Object.values(raw)[0];
 }
 
@@ -70,8 +71,8 @@ function build() {
     const result = {};
     const loaded = SNAPSHOTS.map(load);
 
-    SNAPSHOTS.forEach((rel, i) => {
-        result[path.basename(rel)] = { recordCount: loaded[i].length, ...snapshotOf(loaded[i]) };
+    SNAPSHOTS.forEach((name, i) => {
+        result[name] = { recordCount: loaded[i].length, ...snapshotOf(loaded[i]) };
     });
 
     // mergeLogs：兩份快照的聯集。0421 應完全被 0519 涵蓋以外的部分才會增加筆數。

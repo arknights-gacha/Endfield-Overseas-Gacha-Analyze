@@ -28,13 +28,14 @@
 *   **（2026-12-20）P2-12 卡池型態監控**：新增 `scripts/pool-type-watch.js` 和 `.github/workflows/pool-type-watch.yml`，每天比對官方角色紀錄頁前端 JS 裡的卡池型態和 `CHAR_POOL_TYPES`，出現新型態就讓 workflow 失敗、GitHub 寄信通知（見第 4 節第 4、6 點）。只是監控，不部署任何東西。
 *   **（2026-12-24）抓取失敗的回報**：`/fetch-logs` 失敗時寫下 `info.fetchFailedAt`（毫秒），不再把 `fetchStartedAt` 寫回 0。舊寫法讓 `/check-ready` 只剩 `lastFetchedAt >= 0` 可比：抓取超過 60 秒後才失敗時，以前抓成功過的帳號會被回報成完成，等待頁跳到舊資料、沒有任何錯誤。`pending` 另外多一個 `since`（`selectRole` 的時間），只有它之後的完成、失敗才算這次登入的結果；已經抓完的登入重新打開等待頁時直接完成，不再重抓。之前發的 `pending` 沒有 `since`，行為和以前一樣。`scripts/flow-check.js` 的 `[I]`～`[L]` 測這些情況。
 *   **（2026-12-24）選角色時先向官方確認**：`selectRole` 以前直接採用表單送來的角色資料，要到 `/fetch-logs` 才驗證。現在先用 `fetchBindingRoles` 取得這個權杖名下的角色：表單的 `roleId` 不在裡面就退回登入頁，什麼都不寫；寫進 `info` 和 `pending` 的欄位一律用官方回傳的值，登入頁的表單因此只送 `roleId`。每次登入多 1 個請求。`/fetch-logs` 的 uid consistency check 仍然保留，因為 cookie 可以偽造。`scripts/flow-check.js` 的 `[M]`～`[O]` 測這些情況。
+*   **（2026-12-24）P2-3 資料上鎖**：統計頁可以用 Google 帳號把紀錄鎖起來（和台服同一套）。已上鎖的角色，只憑 UID 看不到統計頁、不能匯出、也不能用上傳覆蓋；用官方憑證登入不受限制，登入後可以直接解鎖（見第 2 節第 5 點）。`scripts/flow-check.js` 的 `[P]`～`[U]` 測這些情況。
 
 **本機驗證腳本**（`scripts/`，在工作區根目錄執行）：
 ```bash
 npm --prefix Firebase-endfieldgacha/functions install   # node_modules 會被 postdeploy hook 清掉，本機要自己裝
 node Firebase-endfieldgacha/scripts/regression-check.js # 用 gacha-backup/ 快照比對 analyzeLogs 輸出（--update 重設基準）
 node Firebase-endfieldgacha/scripts/pity-cases.js       # 重構尋訪的分類與保底案例（合成資料）
-node Firebase-endfieldgacha/scripts/flow-check.js       # 登入／抓取流程端到端，稽核權杖從不進 Firestore
+node Firebase-endfieldgacha/scripts/flow-check.js       # 登入／抓取／資料上鎖的流程端到端，稽核權杖從不進 Firestore
 node Firebase-endfieldgacha/scripts/logstore-check.js   # 紀錄壓縮的離線檢查（用 gacha-backup/ 的備份），並比對三站的 logstore.js 是否相同
 node Firebase-endfieldgacha/scripts/pool-type-watch.js  # 官方角色紀錄頁的卡池型態是否都在 CHAR_POOL_TYPES 裡（要連網、不需要 node_modules；GitHub Actions 每天跑一次）
 ```
@@ -50,7 +51,10 @@ node Firebase-endfieldgacha/scripts/pool-type-watch.js  # 官方角色紀錄頁�
     *   `login.ejs`：Landing Page，負責引導使用者安裝擴充功能或進行登入，包含完整的工具介紹與 SEO 內容。
     *   `index.ejs`：資料展示的儀表板 (Dashboard)。採用動態迴圈 (`categoriesArr.forEach`) 渲染各卡池狀態，並具備全域底部懸浮選單 (Footer Menu)。
     *   `privacy.ejs`：隱私權政策聲明頁面。
+    *   `loading.ejs`：官方憑證登入後的等待頁。
+    *   `auth_prompt.ejs`：「資料已上鎖」頁，用 Google 驗證（見下方第 5 點）。
     *   `partials/seo-head.ejs`：各頁共用的 SEO head（見第 4 節第 11 點）。
+    *   `partials/google-login.ejs`：Firebase Auth 的 SDK 和 `googleIdToken()`（見下方第 5 點）。
 
 ### 核心架構決策 (Architecture Decisions)
 1.  **無狀態架構與隱私優先**：伺服器端不保存憑證。抓取需要跨請求續傳（`selectRole` 必須搶在 Hosting 的 60 秒逾時前回應，慢速爬取交給 `/fetch-logs`），所以授權憑證存放在**已簽章的 httpOnly `__session` cookie**，而非資料庫或 Function 實例的記憶體 —— 這同時保證任何 instance 都能接手（真正的無狀態），且頁面 JS 讀不到。抓取完成後由 `/check-ready` 清除。
@@ -67,6 +71,15 @@ node Firebase-endfieldgacha/scripts/pool-type-watch.js  # 官方角色紀錄頁�
     *   舊的裸字串 cookie（只有 roleId）讀到時會升級成 `{ roleId }` 並寫回，使用者不會被登出。
     *   **升版**：共用 repo 發新 tag 之後，改 `functions/package.json` 的 tag，在有 `git` 的電腦上執行 `npm --prefix functions install "github:arknights-gacha/gacha-analyze-common#<tag>" --package-lock-only` 更新 lockfile（共用 repo 是 SHA-256 格式，解析 tag 要用 `git`），確認 `git diff functions/package-lock.json` 只變了這一筆，再 `firebase deploy --only functions`。部署時 predeploy 和 Cloud Build 都照 lockfile 安裝，不需要 `git`；GitHub 連不上時那次部署會失敗，線上繼續跑舊版，晚點重試即可。
     *   **[CRITICAL] tag 不能移動或重打**：lockfile 記的是 tag 當時的 commit，tag 移動之後兩邊就對不上。有問題一律在共用 repo 發新版。
+5.  **資料上鎖（P2-3）**：上鎖要登入 Google，`endfieldUsers/{roleId}` 的 `info.Lock` 記下那個 Google 帳號的 Firebase uid，同時產生一把 32 bytes 的隨機鑰匙存進 `info.Key`。已上鎖的角色，cookie 的 `lockKey` 要等於 `info.Key`（用 `crypto.timingSafeEqual` 比對）才看得到統計頁、`/export`，也才能解鎖；`existing`、`upload` 登入會被擋下，改顯示 `auth_prompt`。
+    *   拿得到鑰匙的只有三處：上鎖的人、`POST /login_locked` 通過 Google 驗證（Google 帳號等於 `info.Lock`）的人、用官方憑證登入的人（`selectRole`，已經向官方確認過角色屬於這個權杖）。官方憑證證明了角色是自己的，所以不論鎖是誰上的都能直接解開。
+    *   鑰匙只能在 `selectRole` 發，不能改到 `/fetch-logs` 或 `/check-ready`：前者超過 60 秒時 Set-Cookie 送不到瀏覽器，後者不驗證權杖，而 cookie 可以偽造。它們清掉 `pending` 時要保留鑰匙（`sessionFor(roleId, session.lockKey)`），不然剛登入的人會被自己的鎖擋住。
+    *   解鎖不用再登入 Google：看得到統計頁就代表有鑰匙，由伺服器檢查。不要改成「只把按鈕藏起來」：`/api/toggleLock` 誰都能直接呼叫，cookie 也能用 `index.js` 裡公開的密鑰偽造。
+    *   **[CRITICAL] 不要把 `info.Lock` 放進 cookie**：同一個 Google 帳號可以鎖好幾個角色，拿到它就能偽造 cookie 看其他角色的紀錄。鑰匙也不能出現在 log、錯誤訊息或頁面上。
+    *   重新上鎖會換一把鑰匙，舊 cookie 全部失效。
+    *   上鎖本身不要求官方憑證：知道 UID 的人都鎖得了別人的紀錄（`existing` 只憑 UID 就能登入沒上鎖的角色），被鎖的人用官方憑證登入就能解開。
+    *   **Google 登入**：`partials/google-login.ejs` 的 `googleIdToken()` 用 `signInWithPopup` 取得 idToken，由伺服器 `verifyIdToken`。要先在 Firebase Console 的 Authentication 啟用 Google 登入。**不要改用 `GoogleAuthProvider`**：它會多要名稱和頭像，Firebase Authentication 會存下來；`OAuthProvider('google.com')` 只要 email。**也不要刪除 Firebase Authentication 裡的使用者**：刪掉之後，同一個 Google 帳號再登入會拿到新的 uid，和 `info.Lock` 對不起來，那個人只剩官方憑證能解鎖。
+    *   本機測試上鎖要多啟動 Auth 模擬器：`firebase emulators:start --only auth,functions,hosting`。`init.js` 的 `useEmulator=true` 會自動連過去；沒有啟動 `auth` 時連的是正式的 Google 登入。
 
 ---
 
@@ -128,7 +141,7 @@ node Firebase-endfieldgacha/scripts/pool-type-watch.js  # 官方角色紀錄頁�
 7.  🔴 **不可違反：憑證絕不可寫入受 BigQuery extension 監聽的文件**
     *   Firebase Console 上的 `firestore-bigquery-export` extension 設定為 `COLLECTION_PATH=endfieldUsers` —— **直接監聽使用者文件**，且 `EXCLUDE_OLD_DATA=no`。
     *   寫進受監聽文件的任何欄位都是**永久的**：changelog 的 `old_data` 連被刪掉的欄位都會保留，`FieldValue.delete()` 救不回來。
-    *   所以 `endfieldUsers/{roleId}` 只能放不敏感內容（`info` 與 `fetchStartedAt` / `lastFetchedAt` / `fetchFailedAt` 時間戳）。憑證一律走 `__session` cookie（共用模組 `session.js` 的 `getSession` / `setSession`，見第 2 節「核心架構決策」第 4 點）。
+    *   所以 `endfieldUsers/{roleId}` 只能放不敏感內容（`info` 與 `fetchStartedAt` / `lastFetchedAt` / `fetchFailedAt` 時間戳）。資料上鎖的 `info.Key` 是刻意的例外：它是本站自己產生的，只能打開這一份紀錄，重新上鎖就換掉，和玩家的官方憑證無關。憑證一律走 `__session` cookie（共用模組 `session.js` 的 `getSession` / `setSession`，見第 2 節「核心架構決策」第 4 點）。
     *   extension 設定由 Firebase Console 管理，**不納入本 repo**（BigQuery 匯出屬於獨立的分析工作流，`.gitignore` 已排除 `extensions/`）。設定快照在工作區的 `datastudio/firestore-bigquery-export.env`，不會自動跟隨 Console，變更後需手動 `firebase ext:export` 同步。任何 `firebase ext:*` 指令都會把 `etags` 寫回 `.firebaserc`，提交前請檢查 `git diff .firebaserc`。
 
 8.  ⚠️ **新增的 API 欄位不可單獨作為演算法依據**
@@ -143,7 +156,7 @@ node Firebase-endfieldgacha/scripts/pool-type-watch.js  # 官方角色紀錄頁�
     *   如果您同時維護 `Firebase-global-arknightsgacha`，請注意明日方舟的官方 API 星級可能是從 0 開始索引的（即 `5` 代表 6 星），但**終末地的 API 是真實星級**（`6` 就是 6 星）。**不要**將明日方舟的 `lastCounts['5']` 邏輯直接複製到本專案中。
 
 11. **[CRITICAL] 每個 render `login`、`privacy`、`index` 的 `res.render()` 都要傳 `page`**：
-    *   `partials/seo-head.ejs` 用 `page`（`''` 統計頁／`'login'`／`'privacy'`）組出 canonical 和 `og:url`。中介軟體已設 `res.locals.page = ''` 當安全網（render 傳的值會蓋過它），漏傳不會 500，但 canonical 會指到首頁，所以新增 render 時仍要明確傳值。`loading.ejs` 不 include partial，不用傳。
+    *   `partials/seo-head.ejs` 用 `page`（`''` 統計頁／`'login'`／`'privacy'`）組出 canonical 和 `og:url`。中介軟體已設 `res.locals.page = ''` 當安全網（render 傳的值會蓋過它），漏傳不會 500，但 canonical 會指到首頁，所以新增 render 時仍要明確傳值。`loading.ejs`、`auth_prompt.ejs` 不 include partial，不用傳。
     *   對外宣告站台身分的網址一律用 `CANONICAL_ORIGIN`，不要用 `req.get('host')`：Firebase Hosting 把請求轉給 Function 之前，會把 `Host` 改寫成 Cloud Run 的網址。本機模擬器會原樣傳遞 `Host`，所以本機看不出這個問題。
     *   新增爬蟲看得到的頁面時，head 要 include `partials/seo-head`，也要加進 `/sitemap.xml`。
 

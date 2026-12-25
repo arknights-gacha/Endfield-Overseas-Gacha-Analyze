@@ -11,6 +11,7 @@
  *   * 重構尋訪（角色與武器兩側）都被抓取並正確標記 poolType
  *   * selectRole 先向官方確認角色屬於這個權杖，寫進 Firestore 的是官方的值，不是表單的（2026-12-24）
  *   * 抓取失敗時 /check-ready 回報失敗，不會把舊資料當成完成；已經抓完的登入不會重抓（2026-12-24）
+ *   * 資料上鎖：只憑 UID、偽造的 cookie 都看不到也改不了已上鎖的紀錄；上鎖的 Google 帳號和官方憑證拿得到鑰匙
  *
  * 前置：需要 functions/ 的相依套件
  *   npm --prefix Firebase-endfieldgacha/functions install
@@ -20,6 +21,13 @@
  */
 const Module = require('module'), path = require('path'), http = require('http');
 const EF = path.resolve(__dirname, '..');
+
+// 收集 log，最後稽核有沒有印出鑰匙、權杖
+const LOGS = [];
+for (const k of ['log', 'warn', 'error']) {
+    const print = console[k];
+    console[k] = (...a) => { LOGS.push(a.map(x => (x && x.stack) || (typeof x === 'object' ? JSON.stringify(x) : String(x))).join(' ')); print(...a); };
+}
 
 // ---------- mock Firestore ----------
 const STORE = {};                       // docPath -> data
@@ -37,13 +45,36 @@ function docRef(p) {
     return {
         get: async () => ({ exists: !!STORE[p], data: () => STORE[p] }),
         set: async (d, o) => { WRITES.push({ path: p, data: d }); STORE[p] = (o && o.merge) ? deepMerge(STORE[p] || {}, d) : JSON.parse(JSON.stringify(d)); },
-        update: async (d) => { WRITES.push({ path: p, data: d }); STORE[p] = deepMerge(STORE[p] || {}, d); },
+        // 欄位名稱可以是 'info.Lock' 這種路徑，只改那一個欄位
+        update: async (d) => {
+            if (!STORE[p]) throw new Error('NOT_FOUND');
+            WRITES.push({ path: p, data: d });
+            for (const [k, v] of Object.entries(d)) deepMerge(STORE[p], k.split('.').reduceRight((x, key) => ({ [key]: x }), v));
+        },
         collection: (c) => ({ doc: (id) => docRef(`${p}/${c}/${id}`) }),
     };
 }
+// transaction 一次只跑一個，寫入在函式跑完之後才生效
+let txQueue = Promise.resolve();
+function runTransaction(fn) {
+    const run = async () => {
+        const ops = [];
+        const result = await fn({ get: (ref) => ref.get(), update: (ref, d) => { ops.push(() => ref.update(d)); } });
+        for (const op of ops) await op();
+        return result;
+    };
+    const p = txQueue.then(run);
+    txQueue = p.catch(() => {});
+    return p;
+}
 const adminMock = {
     initializeApp: () => {},
-    firestore: () => ({ collection: (c) => ({ doc: (id) => docRef(`${c}/${id}`) }) }),
+    firestore: () => ({ collection: (c) => ({ doc: (id) => docRef(`${c}/${id}`) }), runTransaction }),
+    // 假的 idToken 寫成 'google:<Firebase uid>'
+    auth: () => ({ verifyIdToken: async (t) => {
+        if (!String(t).startsWith('google:')) throw new Error('mock: invalid ID token');
+        return { uid: t.slice('google:'.length) };
+    } }),
 };
 adminMock.firestore.FieldValue = { delete: () => FV_DELETE };
 
@@ -61,7 +92,7 @@ const axiosMock = {
             bindingCalls++;
             if (failBinding) return { data: { status: 1, msg: 'mock token expired' } };
             return { data: { status: 0, data: { list: [{ appCode: 'endfield', bindingList: [
-                { uid: '209648341', roles: [{ roleId: '4677200022', serverId: 2, serverName: 'Asia', nickName: 'tester', level: 60 }] }
+                { uid: '100000001', roles: [{ roleId: '4000000000', serverId: 2, serverName: 'Asia', nickName: 'tester', level: 60 }] }
             ] }] } } };
         }
         if (url.includes('/weapon/pool')) return { data: { code: 0, data: [
@@ -102,12 +133,12 @@ console.log('timeoutSeconds =', mod.app.opts.timeoutSeconds);
 // ---------- 迷你 HTTP client ----------
 const server = http.createServer(app);
 let cookie = '';
-function req(method, p, body) {
+function req(method, p, body, json = false) {
     return new Promise((resolve) => {
-        const data = body ? new URLSearchParams(body).toString() : null;
+        const data = !body ? null : json ? JSON.stringify(body) : new URLSearchParams(body).toString();
         const r = http.request({ port: server.address().port, method, path: p, headers: Object.assign(
             cookie ? { Cookie: cookie } : {},
-            data ? { 'Content-Type': 'application/x-www-form-urlencoded', 'Content-Length': Buffer.byteLength(data) } : {}) },
+            data ? { 'Content-Type': json ? 'application/json' : 'application/x-www-form-urlencoded', 'Content-Length': Buffer.byteLength(data) } : {}) },
         (res) => {
             let b = ''; res.on('data', c => b += c);
             res.on('end', () => {
@@ -128,9 +159,9 @@ const ck =(n, cond, extra='') => { console.log(`  ${cond ? '✅' : '❌'} ${n}${
     await new Promise(r => server.listen(0, r));
 
     console.log('\n[A] 舊的裸字串 cookie 應自動升級，不被登出');
-    STORE['endfieldUsers/4677200022'] = { info: { roleId: '4677200022', nickName: 'old' } };
+    STORE['endfieldUsers/4000000000'] = { info: { roleId: '4000000000', nickName: 'old' } };
     const signed = require(path.join(DEPS, 'cookie-signature'));
-    cookie = '__session=' + encodeURIComponent('s:' + signed.sign('4677200022', 'firebase-arknights-secret'));
+    cookie = '__session=' + encodeURIComponent('s:' + signed.sign('4000000000', 'firebase-arknights-secret'));
     const r0 = await req('GET', '/');
     ck('舊 cookie 仍可讀取資料（非 302 導向 login）', r0.status === 200, `status=${r0.status} loc=${r0.loc}`);
     ck('cookie 已升級為 j: 物件格式', decodeURIComponent(cookie).includes('j:{"roleId"'), cookie.slice(0, 60));
@@ -143,11 +174,11 @@ const ck =(n, cond, extra='') => { console.log(`  ${cond ? '✅' : '❌'} ${n}${
     ck('cookie 內含 pendingAuth', decodeURIComponent(cookie).includes('pendingAuth'));
 
     console.log('\n[C] selectRole：Firestore 不得有權杖');
-    const r2 = await req('POST', '/login', { method: 'selectRole', uid: '209648341', roleId: '4677200022', serverId: '2', serverName: 'Asia', nickName: 'tester' });
+    const r2 = await req('POST', '/login', { method: 'selectRole', uid: '100000001', roleId: '4000000000', serverId: '2', serverName: 'Asia', nickName: 'tester' });
     ck('導向 /loading', r2.loc === '/loading', r2.loc);
-    ck('Firestore 無 pendingFetch', !STORE['endfieldUsers/4677200022'].pendingFetch);
+    ck('Firestore 無 pendingFetch', !STORE['endfieldUsers/4000000000'].pendingFetch);
     // selectRole 刻意不寫 fetchStartedAt —— 否則第一次 /fetch-logs 會被互斥誤判為進行中
-    ck('selectRole 不寫 fetchStartedAt（否則首抓會被互斥擋死）', !STORE['endfieldUsers/4677200022'].info.fetchStartedAt);
+    ck('selectRole 不寫 fetchStartedAt（否則首抓會被互斥擋死）', !STORE['endfieldUsers/4000000000'].info.fetchStartedAt);
     ck('cookie 內含 pending', decodeURIComponent(cookie).includes('"pending"'));
 
     console.log('\n[D] /fetch-logs：從 cookie 取權杖、uid check、寫入紀錄');
@@ -155,11 +186,11 @@ const ck =(n, cond, extra='') => { console.log(`  ${cond ? '✅' : '❌'} ${n}${
     const r3 = await req('POST', '/fetch-logs');
     ck('回應 200', r3.status === 200, r3.body);
     ck('做了 uid consistency check（多呼叫一次 binding_list）', bindingCalls === bc + 1, `${bc}->${bindingCalls}`);
-    const stored = decodeLogs(STORE['endfieldUsers/4677200022/data/logs']);
+    const stored = decodeLogs(STORE['endfieldUsers/4000000000/data/logs']);
     ck('抓到紀錄', stored.length === 3, `len=${stored.length}`);
     ck('角色 Rerun 已被抓取並標記 poolType', stored.some(x => x.poolType === 'E_CharacterGachaPoolType_Rerun'));
     ck('武器 rerun 已由註冊表標記 poolType=rerun', stored.some(x => x.poolId === 'rerun_wpn_yvonne' && x.poolType === 'rerun'));
-    ck('info.lastFetchedAt 已寫入', !!STORE['endfieldUsers/4677200022'].info.lastFetchedAt);
+    ck('info.lastFetchedAt 已寫入', !!STORE['endfieldUsers/4000000000'].info.lastFetchedAt);
     ck('cookie 已清掉 pending', !decodeURIComponent(cookie).includes('"pending"'), cookie.slice(0,80));
 
     console.log('\n[E] /check-ready 應回 ready');
@@ -167,23 +198,23 @@ const ck =(n, cond, extra='') => { console.log(`  ${cond ? '✅' : '❌'} ${n}${
     ck('ready=true', JSON.parse(r4.body).ready === true, r4.body);
 
     console.log('\n[F] 互斥：進行中時再打 /fetch-logs 不得重跑');
-    STORE['endfieldUsers/4677200022'].info.fetchStartedAt = Date.now();
-    STORE['endfieldUsers/4677200022'].info.lastFetchedAt = 0;
+    STORE['endfieldUsers/4000000000'].info.fetchStartedAt = Date.now();
+    STORE['endfieldUsers/4000000000'].info.lastFetchedAt = 0;
     // 重跑完整登入以讓 cookie 重新帶上 pending（模擬使用者重新整理 /loading）
     await req('POST', '/login', { method: 'accountToken', accountToken: 'ACCT_TOKEN' });
-    await req('POST', '/login', { method: 'selectRole', uid: '209648341', roleId: '4677200022', serverId: '2', serverName: 'Asia', nickName: 'tester' });
+    await req('POST', '/login', { method: 'selectRole', uid: '100000001', roleId: '4000000000', serverId: '2', serverName: 'Asia', nickName: 'tester' });
     const before = recordCalls;
     // 手動模擬「另一個請求已經開始抓了」
-    STORE['endfieldUsers/4677200022'].info.fetchStartedAt = Date.now();
-    STORE['endfieldUsers/4677200022'].info.lastFetchedAt = 0;
+    STORE['endfieldUsers/4000000000'].info.fetchStartedAt = Date.now();
+    STORE['endfieldUsers/4000000000'].info.lastFetchedAt = 0;
     const r5 = await req('POST', '/fetch-logs');
     ck('回應 inProgress', JSON.parse(r5.body).inProgress === true, r5.body);
     ck('沒有發出新的 record 請求', recordCalls === before, `${before}->${recordCalls}`);
 
     console.log('\n[G] uid consistency check 擋下不屬於該權杖的 roleId');
     STORE['endfieldUsers/9999999999'] = { info: { roleId: '9999999999' } };
-    STORE['endfieldUsers/4677200022'].info.fetchStartedAt = 0;
-    const victimSess = 'j:' + JSON.stringify({ roleId: '9999999999', pending: { uid: '209648341', serverId: '2', oauthToken: OAUTH } });
+    STORE['endfieldUsers/4000000000'].info.fetchStartedAt = 0;
+    const victimSess = 'j:' + JSON.stringify({ roleId: '9999999999', pending: { uid: '100000001', serverId: '2', oauthToken: OAUTH } });
     cookie = '__session=' + encodeURIComponent('s:' + signed.sign(victimSess, 'firebase-arknights-secret'));
     const r6 = await req('POST', '/fetch-logs');
     ck('回應 403', r6.status === 403, `${r6.status} ${r6.body}`);
@@ -193,7 +224,7 @@ const ck =(n, cond, extra='') => { console.log(`  ${cond ? '✅' : '❌'} ${n}${
         cookie = '';
         await sleep(5);
         await req('POST', '/login', { method: 'accountToken', accountToken: 'ACCT_TOKEN' });
-        await req('POST', '/login', { method: 'selectRole', uid: '209648341', roleId: '4677200022', serverId: '2', serverName: 'Asia', nickName: 'tester', ...form });
+        await req('POST', '/login', { method: 'selectRole', uid: '100000001', roleId: '4000000000', serverId: '2', serverName: 'Asia', nickName: 'tester', ...form });
         await sleep(5);
     };
 
@@ -205,7 +236,7 @@ const ck =(n, cond, extra='') => { console.log(`  ${cond ? '✅' : '❌'} ${n}${
     const r7 = await req('POST', '/fetch-logs');            // 正式環境超過 60 秒時，瀏覽器早已拿到 504、在輪詢 /check-ready
     failRecords = false;
     ck('抓取失敗回 500', r7.status === 500, `${r7.status} ${r7.body}`);
-    const info7 = STORE['endfieldUsers/4677200022'].info;
+    const info7 = STORE['endfieldUsers/4000000000'].info;
     ck('寫下 fetchFailedAt，fetchStartedAt 沒有被寫回 0', info7.fetchStartedAt > 0 && info7.fetchFailedAt >= info7.fetchStartedAt, JSON.stringify(info7));
     const r8 = JSON.parse((await req('GET', '/check-ready')).body);
     ck('/check-ready 回 failed，不是 ready', r8.failed === true && r8.ready === false, JSON.stringify(r8));
@@ -232,7 +263,7 @@ const ck =(n, cond, extra='') => { console.log(`  ${cond ? '✅' : '❌'} ${n}${
     ck('這次還沒開始抓：不是 ready、也不是 failed', r11.ready === false && !r11.failed, JSON.stringify(r11));
 
     console.log('\n[L] 2026-12-24 以前發的 pending（沒有 since）：照舊重新抓取');
-    const oldPending = 'j:' + JSON.stringify({ roleId: '4677200022', pending: { uid: '209648341', serverId: '2', oauthToken: OAUTH } });
+    const oldPending = 'j:' + JSON.stringify({ roleId: '4000000000', pending: { uid: '100000001', serverId: '2', oauthToken: OAUTH } });
     cookie = '__session=' + encodeURIComponent('s:' + signed.sign(oldPending, 'firebase-arknights-secret'));
     const rcL = recordCalls;
     const r12 = await req('POST', '/fetch-logs');
@@ -269,6 +300,93 @@ const ck =(n, cond, extra='') => { console.log(`  ${cond ? '✅' : '❌'} ${n}${
     ck('登入頁說明原因，沒有英文錯誤', r16.status === 200 && r16.body.includes('無法向官方確認角色') && !r16.body.includes('Binding list failed'), `${r16.status} ${r16.loc}`);
     ck('沒有任何寫入', WRITES.length === wO);
 
+    // ---------- 資料上鎖 ----------
+    const ROLE = '4000000000', DOC = `endfieldUsers/${ROLE}`, LOGS_DOC = `${DOC}/data/logs`;
+    const lockInfo = () => STORE[DOC].info;
+    const postJson = async (p, body) => { const r = await req('POST', p, body, true); return { status: r.status, ...JSON.parse(r.body) }; };
+    const forge = (sess) => { cookie = '__session=' + encodeURIComponent('s:' + signed.sign('j:' + JSON.stringify(sess), 'firebase-arknights-secret')); };
+    const sessionOf = () => { const m = /j:(\{.*\})/.exec(decodeURIComponent(cookie)); return m ? JSON.parse(m[1]) : null; };
+    const locked = (r) => r.status === 200 && r.body.includes('資料已上鎖') && !r.body.includes('的尋訪紀錄</div>');
+    const byId = async () => { cookie = ''; return req('POST', '/login', { method: 'existing', uid: ROLE }); };
+    const pages = [];                                       // 已上鎖時看得到的頁面，最後稽核有沒有鑰匙
+
+    console.log('\n[P] 上鎖：要登入 Google');
+    const p1 = await byId();
+    ck('沒上鎖：只憑 UID 就能登入（和以前一樣）', p1.status === 302 && p1.loc === '/', `${p1.status} ${p1.loc}`);
+    ck('統計頁的選單是「資料上鎖」', /資料上鎖\s*<\/a>/.test((await req('GET', '/')).body));
+    const p2 = await postJson('/api/toggleLock', { action: 'lock', idToken: 'bad' });
+    ck('idToken 無效：不上鎖', !p2.success && !lockInfo().Lock, JSON.stringify(p2));
+    const both = await Promise.all([1, 2].map(() => postJson('/api/toggleLock', { action: 'lock', idToken: 'google:G1' })));
+    ck('同時送兩次：只有一個成功，另一個回「已經上鎖」', both.filter(r => r.success).length === 1 && both.some(r => r.status === 400), JSON.stringify(both));
+    ck('info 有 Lock（Google 帳號）和 Key（鑰匙）', lockInfo().Lock === 'G1' && Buffer.from(lockInfo().Key, 'base64url').length === 32);
+    forge({ roleId: ROLE, lockKey: lockInfo().Key });       // 兩個回應的順序不一定，用成功的那一個拿到的 cookie
+    const p3 = await req('GET', '/');
+    pages.push(p3.body);
+    ck('有鑰匙：看得到統計頁，選單變成「資料解鎖」', p3.status === 200 && /資料解鎖\s*<\/a>/.test(p3.body));
+    ck('有鑰匙：可以匯出', (await req('GET', '/export')).status === 200);
+
+    console.log('\n[Q] 已上鎖：只憑 UID 或偽造 cookie 都看不到、改不了');
+    const q1 = await byId();
+    pages.push(q1.body);
+    ck('方法二（UID）：顯示「資料已上鎖」，沒有登入', locked(q1) && !sessionOf(), `${q1.status} ${cookie}`);
+    const recordsBefore = JSON.stringify(decodeLogs(STORE[LOGS_DOC])), wQ = WRITES.length;
+    cookie = '';
+    const q2 = await req('POST', '/login', { method: 'upload', uid: ROLE, logs: [{ poolId: 'standard', charId: 'x</script>' }] }, true);
+    ck('方法三（上傳）：顯示「資料已上鎖」，沒有寫入', locked(q2) && !sessionOf() && WRITES.length === wQ, `${q2.status}`);
+    ck('上傳的紀錄放進頁面時有跳脫', q2.body.includes('x\\u003c/script>') && !q2.body.includes('x</script>'));
+    for (const [name, sess] of [['沒有鑰匙', {}], ['錯的鑰匙', { lockKey: 'x'.repeat(43) }], ['拿 info.Lock 當鑰匙', { lockKey: 'G1' }], ['鑰匙不是字串', { lockKey: { length: 43 } }], ['以前的 authUid', { authUid: 'G1' }]]) {
+        forge({ roleId: ROLE, ...sess });
+        const page = await req('GET', '/'), file = await req('GET', '/export'), un = await postJson('/api/toggleLock', { action: 'unlock' });
+        pages.push(page.body, file.body);
+        ck(`偽造的 cookie（${name}）：統計頁、匯出、解鎖都擋下`, locked(page) && file.status === 401 && un.status === 403 && lockInfo().Lock === 'G1', `${page.status} ${file.status} ${JSON.stringify(un)}`);
+    }
+
+    console.log('\n[R] /login_locked：上鎖的 Google 帳號才拿得到鑰匙');
+    cookie = '';
+    ck('別的 Google 帳號：403', (await postJson('/login_locked', { idToken: 'google:G2', uid: ROLE, method: 'existing' })).status === 403 && !sessionOf());
+    ck('idToken 無效：401', (await postJson('/login_locked', { idToken: 'bad', uid: ROLE, method: 'existing' })).status === 401 && !sessionOf());
+    ck('ID 不存在：404', (await postJson('/login_locked', { idToken: 'google:G1', uid: '4999999999', method: 'existing' })).status === 404 && !sessionOf());
+    ck('被擋下時紀錄都沒有變', JSON.stringify(decodeLogs(STORE[LOGS_DOC])) === recordsBefore);
+    ck('上鎖的 Google 帳號：拿到鑰匙', (await postJson('/login_locked', { idToken: 'google:G1', uid: ROLE, method: 'existing' })).success && sessionOf().lockKey === lockInfo().Key);
+    ck('cookie 裡沒有 info.Lock', !decodeURIComponent(cookie).includes('G1'));
+    const up = [{ itemCategory: 'char', poolId: 'standard', seqId: '1', gachaTs: '1760000000000', rarity: 6, charId: 'c1', charName: 'uploaded' }];
+    await postJson('/login_locked', { idToken: 'google:G1', uid: ROLE, method: 'upload', logs: up });
+    ck('上傳時通過驗證：寫入上傳的紀錄，鎖還在', decodeLogs(STORE[LOGS_DOC])[0].charName === 'uploaded' && lockInfo().Lock === 'G1');
+
+    console.log('\n[S] 官方憑證登入不受鎖限制，可以直接解鎖');
+    await relogin();
+    ck('selectRole 就拿到鑰匙', sessionOf().lockKey === lockInfo().Key && !!sessionOf().pending);
+    const slow = cookie;
+    await req('POST', '/fetch-logs');
+    ck('快路徑：抓完清掉權杖，鑰匙還在', sessionOf().lockKey === lockInfo().Key && !sessionOf().pending);
+    cookie = slow;                                          // 慢路徑：/fetch-logs 的 Set-Cookie 送不到瀏覽器
+    const s1 = JSON.parse((await req('GET', '/check-ready')).body);
+    ck('慢路徑：/check-ready 清掉權杖，鑰匙還在', s1.ready === true && sessionOf().lockKey === lockInfo().Key && !sessionOf().pending);
+    ck('抓取沒有動到鎖', lockInfo().Lock === 'G1' && !!lockInfo().Key);
+    const oldKey = cookie;
+    ck('不用登入 Google 就能解鎖，Lock 和 Key 一起刪掉', (await postJson('/api/toggleLock', { action: 'unlock' })).success && !('Lock' in lockInfo()) && !('Key' in lockInfo()));
+    ck('解鎖後 cookie 沒有鑰匙；再按一次也算成功', !('lockKey' in sessionOf()) && (await postJson('/api/toggleLock', { action: 'unlock' })).success);
+    ck('不明的操作：400', (await postJson('/api/toggleLock', { action: 'x' })).status === 400);
+    await postJson('/api/toggleLock', { action: 'lock', idToken: 'google:G2' });
+    const relocked = sessionOf().lockKey;
+    cookie = oldKey;
+    ck('重新上鎖會換鑰匙，舊的 cookie 失效', relocked === lockInfo().Key && locked(await req('GET', '/')));
+    cookie = '';
+    ck('沒有登入：401', (await postJson('/api/toggleLock', { action: 'unlock' })).status === 401 && lockInfo().Lock === 'G2');
+
+    console.log('\n[T] 別人的權杖拿不到鑰匙');
+    STORE[victim].info.Lock = 'V'; STORE[victim].info.Key = 'VICTIM_KEY'.padEnd(43, 'k');
+    await relogin({ roleId: '9999999999' });
+    ck('selectRole 送別人已上鎖的角色：沒有登入、沒有鑰匙', !decodeURIComponent(cookie).includes('VICTIM_KEY') && !decodeURIComponent(cookie).includes('9999999999'));
+    forge({ roleId: '9999999999', pending: { uid: '100000001', serverId: '2', oauthToken: OAUTH, since: Date.now() } });
+    ck('偽造的 pending：/fetch-logs 403，沒有鑰匙', (await req('POST', '/fetch-logs')).status === 403 && !sessionOf().lockKey);
+    ck('對方的鎖沒有變', STORE[victim].info.Lock === 'V');
+
+    console.log('\n[U] 稽核：鑰匙不出現在頁面、log');
+    const keys = [relocked, 'VICTIM_KEY', ...WRITES.map(w => w.data['info.Key']).filter(k => typeof k === 'string')];
+    ck('頁面沒有鑰匙', keys.length >= 4 && !pages.some(b => keys.some(k => b.includes(k))));
+    ck('log 沒有鑰匙、權杖', !LOGS.some(l => keys.some(k => l.includes(k)) || l.includes(OAUTH)));
+
     console.log('\n[H] 稽核：所有 Firestore 寫入都不得包含權杖');
     // 紀錄是壓縮後的位元組，不解開就搜不到混在紀錄裡的權杖
     const auditable = WRITES.map(w => (w.data && w.data.jsonGzip) ? { path: w.path, data: decodeLogs(w.data) } : w);
@@ -280,7 +398,7 @@ const ck =(n, cond, extra='') => { console.log(`  ${cond ? '✅' : '❌'} ${n}${
     ck('無 pendingFetch 的實際賦值', !/"pendingFetch":\{(?!"__delete")/.test(dump));
     console.log(`     （共稽核 ${WRITES.length} 次寫入）`);
 
-    console.log(fails === 0 ? '\n✅ P0-9 端到端全部通過\n' : `\n❌ ${fails} 項失敗\n`);
+    console.log(fails === 0 ? '\n✅ 端到端全部通過\n' : `\n❌ ${fails} 項失敗\n`);
     server.close();
     process.exit(fails ? 1 : 0);
 })();

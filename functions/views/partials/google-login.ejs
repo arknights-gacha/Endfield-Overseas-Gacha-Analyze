@@ -1,0 +1,18 @@
+<%#
+  Google 登入（資料上鎖用）：統計頁、auth_prompt 在 <head> include 這個檔案，要登入時呼叫 googleIdToken()。
+  init.js 的 useEmulator=true：本機有啟動 Auth 模擬器就連模擬器，沒有就連正式的；線上沒有作用。
+%>
+    <script defer src="/__/firebase/10.7.0/firebase-app-compat.js"></script>
+    <script defer src="/__/firebase/10.7.0/firebase-auth-compat.js"></script>
+    <script defer src="/__/firebase/init.js?useEmulator=true"></script>
+    <script>
+      // 登入 Google，回傳 idToken。使用者自己取消時，錯誤的 code 是 auth/popup-closed-by-user
+      function googleIdToken() {
+        // 嵌在別的 App 裡的網頁（Android WebView，例如從聊天軟體點開的連結）登入不了 Google
+        if (/; wv\)/.test(navigator.userAgent)) return Promise.reject(new Error('這裡無法登入 Google，請改用瀏覽器開啟本站。'));
+        // 只要 email。不要改用 GoogleAuthProvider：它會多要名稱和頭像，我們用不到，不要存
+        return firebase.auth().signInWithPopup(new firebase.auth.OAuthProvider('google.com')).then(function (result) {
+          return result.user.getIdToken();
+        });
+      }
+    </script>
