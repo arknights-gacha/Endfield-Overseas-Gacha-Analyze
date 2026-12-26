@@ -25,7 +25,6 @@ Before setting up, please ensure your system has the following environments and 
 在開始架設之前，請確保您的系統已安裝下列環境與工具：
 
 * **Node.js** (version >= 22 / 版本 >= 22)
-* **Python 3** (used for crawler script / 用於維護爬蟲腳本)
 * **npm** (usually included with Node.js / 通常隨附於 Node.js)
 * **Firebase CLI** (`npm install -g firebase-tools`)
 * A Google account with Firebase enabled and Firestore database permissions activated (requires switching the project to the Blaze plan).
@@ -55,22 +54,22 @@ bash asset_download.sh
 > **注意：** 執行完成後，您會看到 `public/css/` 底下自動長出完整的 `your.css`、`assets/images` 和 `assets/fonts` 資料夾，即可開始進行開發或部署。
 
 
-### 2. Generating Character & Weapon Dictionaries / 獲取圖鑑對照字典
+### 2. Updating the Operator & Weapon Table / 更新幹員與武器對照表
 
-Based on copyright protection principles, the repository of this project **does not automatically ship with full icon caches**. Instead, this project uses a crawler script to generate the dynamic `operators.js` and `weapons.js` maps. After cloning this project, you **must first execute the Wiki crawler script**.
-The script will automatically go to Bilibili Wiki to fetch the current characters/weapons and their thumbnail URLs, outputting two mapping files into the `functions/` folder.
+`functions/item-table.json` maps each operator and weapon ID to its name in 14 languages, plus the official avatar URL for operators. It is included in the repository, so a fresh clone works as is. The repository contains **no game images**: the page loads them from the official website, [warfarin.wiki](https://warfarin.wiki/) and a GitHub asset repository, switching to the next source when one fails.
+Run the script below after the game adds operators or weapons. Until then, new items still get a picture, because image URLs are built from the ID.
 
-基於版權保護原則，本專案的儲存庫中**未直接包含所有幹員與武器圖示的快取**。相對的，本專案依賴爬蟲腳本來生成伺服器所需要的 `operators.js` 與 `weapons.js` 映射表。當您首次複製此專案或遊戲推出新角色後，**必須先執行 Wiki 爬蟲腳本**。
-腳本會自動前往 Bilibili Wiki 找尋目前遊戲內的圖鑑陣容與縮圖連結，並將對照 JSON 寫入到 `functions/` 目錄中。
+`functions/item-table.json` 是幹員、武器 ID 對應 14 種語言名稱的對照表，幹員另有官網頭像的網址。它已經放在儲存庫裡，複製專案後可以直接使用。儲存庫**不包含任何遊戲圖片**：頁面從官網、[warfarin.wiki](https://warfarin.wiki/) 和 GitHub 上的素材庫載入，其中一個失敗時自動換下一個。
+遊戲推出新幹員或武器之後，執行下面的腳本更新。更新之前新項目一樣有圖，因為圖片網址是用 ID 組出來的。
 
 ```bash
-# Execute this script in the root directory of the project
-# 在專案根目錄中執行此腳本
-python3 wiki_crawler.py
+# Execute this script in the root directory of the project (Node.js only, no packages needed)
+# 在專案根目錄中執行此腳本（只需要 Node.js，不用安裝套件）
+node scripts/build-item-table.js
 ```
 
-> **Note:** After successful execution, you will see `operators.js` and `weapons.js` inside the `functions` directory. You must see the success messages before proceeding.
-> **注意：** 執行完成後，您會看到 `functions/` 底下自動長出 `operators.js` 與 `weapons.js`。請務必在看到終端機的成功提示訊息後再進行下一步開發或部署。
+> **Note:** The script does nothing when there is no new item. If a source is unreachable or its data looks wrong, it exits with an error and leaves the existing file untouched.
+> **注意：** 沒有新項目時不會改動檔案。來源連不上或資料不對時會報錯結束，原本的檔案保持不變。
 
 ### 3. Install Dependencies / 安裝依賴庫
 
@@ -146,7 +145,7 @@ Exported files (`/export`) and the "Upload JSON" login use the same format: a JS
 | `poolType` | string | Banner type; added by the site, missing on older records / 卡池類型，由網站補上，舊紀錄沒有 |
 | `poolVersion` | number or null | Run number of a rerun banner, e.g. `1` = first run; `null` on other banners / 重構卡池的期數，例如 `1` 是第一期；其他卡池是 `null` |
 | `charId`, `charName` | string | Operator ID and name; on weapon records they repeat `weaponId` and `weaponName` / 幹員 ID 與名稱；武器紀錄填的是武器的 ID 與名稱 |
-| `cnName` | string | Simplified Chinese name; added by the site / 簡體中文名稱，由網站補上 |
+| `cnName` | string | Simplified Chinese name; only on older records, no longer added since 2026-12 / 簡體中文名稱；只有較早的紀錄有，2026-12 起不再加上 |
 | `weaponId`, `weaponName`, `weaponType` | string | Weapon records only / 只有武器紀錄有 |
 | `rarity` | number | Star rating, e.g. `6` = 6★ / 星級，例如 `6` 是 6 星 |
 | `isNew` | boolean | Obtained for the first time / 是否首次獲得 |

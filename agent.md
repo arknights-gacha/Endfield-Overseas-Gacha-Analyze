@@ -29,6 +29,7 @@
 *   **（2026-12-24）抓取失敗的回報**：`/fetch-logs` 失敗時寫下 `info.fetchFailedAt`（毫秒），不再把 `fetchStartedAt` 寫回 0。舊寫法讓 `/check-ready` 只剩 `lastFetchedAt >= 0` 可比：抓取超過 60 秒後才失敗時，以前抓成功過的帳號會被回報成完成，等待頁跳到舊資料、沒有任何錯誤。`pending` 另外多一個 `since`（`selectRole` 的時間），只有它之後的完成、失敗才算這次登入的結果；已經抓完的登入重新打開等待頁時直接完成，不再重抓。之前發的 `pending` 沒有 `since`，行為和以前一樣。`scripts/flow-check.js` 的 `[I]`～`[L]` 測這些情況。
 *   **（2026-12-24）選角色時先向官方確認**：`selectRole` 以前直接採用表單送來的角色資料，要到 `/fetch-logs` 才驗證。現在先用 `fetchBindingRoles` 取得這個權杖名下的角色：表單的 `roleId` 不在裡面就退回登入頁，什麼都不寫；寫進 `info` 和 `pending` 的欄位一律用官方回傳的值，登入頁的表單因此只送 `roleId`。每次登入多 1 個請求。`/fetch-logs` 的 uid consistency check 仍然保留，因為 cookie 可以偽造。`scripts/flow-check.js` 的 `[M]`～`[O]` 測這些情況。
 *   **（2026-12-24）P2-3 資料上鎖**：統計頁可以用 Google 帳號把紀錄鎖起來（和台服同一套）。已上鎖的角色，只憑 UID 看不到統計頁、不能匯出、也不能用上傳覆蓋；用官方憑證登入不受限制，登入後可以直接解鎖（見第 2 節第 5 點）。`scripts/flow-check.js` 的 `[P]`～`[U]` 測這些情況。
+*   **（2026-12-26）對照表與圖片來源**：圖片改用 ID（`charId`、`weaponId`）查，不再用簡中名稱；`functions/item-table.json` 取代 `operators.js`、`weapons.js`，由 `scripts/build-item-table.js` 產生（取代 `wiki_crawler.py`）。抓紀錄時不再多抓一次 `zh-cn`，請求數減半，新紀錄不再有 `cnName`（舊紀錄保留）。見第 4 節第 13 點。
 *   **（2026-12-26）特許尋訪保底更正**：80 抽六星保底改為所有特許尋訪共用；武器重構申領改依 `poolId` 加 `poolVersion`（期數）累積。之前把 120 抽 UP 保底的「關閉時歸零、不繼承」套到了 80 抽上。各類卡池的規則見第 4 節第 3 點。
 
 **本機驗證腳本**（`scripts/`，在工作區根目錄執行）：
@@ -39,6 +40,7 @@ node Firebase-endfieldgacha/scripts/pity-cases.js       # 分類與保底案例�
 node Firebase-endfieldgacha/scripts/flow-check.js       # 登入／抓取／資料上鎖的流程端到端，稽核權杖從不進 Firestore
 node Firebase-endfieldgacha/scripts/logstore-check.js   # 紀錄壓縮的離線檢查（用 gacha-backup/ 的備份），並比對三站的 logstore.js 是否相同
 node Firebase-endfieldgacha/scripts/pool-type-watch.js  # 官方角色紀錄頁的卡池型態是否都在 CHAR_POOL_TYPES 裡（要連網、不需要 node_modules；GitHub Actions 每天跑一次）
+node Firebase-endfieldgacha/scripts/build-item-table.js # 更新幹員、武器對照表（要連網、不需要 node_modules；沒有新項目就不寫檔）
 ```
 
 ---
@@ -48,6 +50,7 @@ node Firebase-endfieldgacha/scripts/pool-type-watch.js  # 官方角色紀錄頁�
 ### 核心目錄與職責
 *   `functions/index.js`：應用的進入點。負責初始化 Express、定義所有 API 路由 (`/login`, `/privacy`, `/api/log` 等)、處理跨域 (CORS) 以及中介軟體 (Middleware，如設定 SEO 用的 `origin`、`page`)。
 *   `functions/utils.js`：核心業務邏輯的重鎮。包含向 Gryphline API 發送請求的 `fetchLogsByPool`，以及最關鍵的 `analyzeLogs`（負責計算保底、分類卡池、處理贈送抽邏輯）。
+*   `functions/item-table.js`、`item-table.json`：幹員、武器的對照表，由紀錄取出 ID、由 ID 決定圖片網址（見第 4 節第 13 點）。
 *   `functions/views/`：
     *   `login.ejs`：Landing Page，負責引導使用者安裝擴充功能或進行登入，包含完整的工具介紹與 SEO 內容。
     *   `index.ejs`：資料展示的儀表板 (Dashboard)。採用動態迴圈 (`categoriesArr.forEach`) 渲染各卡池狀態，並具備全域底部懸浮選單 (Footer Menu)。
@@ -137,7 +140,7 @@ node Firebase-endfieldgacha/scripts/pool-type-watch.js  # 官方角色紀錄頁�
         *   ⚠️ **監控只負責發現，不會自動補抓** —— 「重構尋訪」當初整個漏掉的根因就在抓取層，而顯示層資料驅動只解決了「已抓到但分類未知的東西要看得見」這一半。新型態仍要人工加進 `CHAR_POOL_TYPES` 並部署，在那之前它的紀錄一筆都抓不到；官方只保留約 90 天的紀錄，所以收到通知要盡快處理。
 5.  **防爬蟲與併發限制**：
     *   向官方抓取紀錄一律**循序**送出，一次只有一個請求在途。每頁之間原本的 `sleep(200)` 在 2026-12-10 決定拿掉（P6-7），`utils.js` 保留了那一行的註解；正式站每個請求約 93ms，循序送出約每秒 10.8 個，這個頻率沒有在正式站的網路環境實測過。
-    *   Cloud Logging 若出現 HTTP 429／403、非 JSON 的回應（防火牆頁面）或 API code 錯誤，先恢復那一行 `sleep(200)`。
+    *   Cloud Logging 若出現 HTTP 429／403、非 JSON 的回應（防火牆頁面）或 API code 錯誤，先恢復那一行 `sleep(200)`。官方的限流代碼是 `42900`（官方頁的前端用它顯示「請求過於頻繁」），在 log 裡是 `API code=42900`。
     *   **請勿**改成並行請求（例如用 `Promise.all` 同時抓多頁、多種語言或多個卡池）：頻率會成倍上升，也沒有實測過。
 6.  **卡池型態的發現機制（可重複使用）**：
     *   API 對 `pool_type` 做應用層驗證，回應本身就是一個判定機制：<br>`code: 0` = enum 有效（**即使該帳號 0 筆也是 0**）／`code: 40000 "Invalid pool_type"` = enum 無效／`HTTP 400` = 參數型別或空值錯誤。
@@ -176,3 +179,10 @@ node Firebase-endfieldgacha/scripts/pool-type-watch.js  # 官方角色紀錄頁�
 12. **每一頁的 `<head>` 都要有 `<link rel="icon" type="image/png" href="/favicon.png" />`，新增頁面也一樣**：
     *   沒宣告的頁面，瀏覽器會去要 `/favicon.ico`。`firebase.json` 讓 Hosting 把它 301 到 `/favicon.png`，不會叫醒 Function，但多一次轉址；有宣告就直接拿到。
     *   `public/favicon.png` 不進版控，hosting 的 `predeploy` 會檢查它存在（見 README 的部署段落）。
+
+13. **幹員、武器的圖片與對照表**：
+    *   圖片一律用 ID 查（`functions/item-table.js`）。幹員用國際服官網的頭像（對照表裡的 `avatar`）；武器、對照表還沒收錄的幹員，用 ID 組出 warfarin.wiki 的網址，所以剛推出的項目不用等更新就有圖。沒有 ID 的紀錄（別的工具匯出的檔案）退回用名稱找。
+    *   **備援**：`index.ejs` 的 `<head>` 有一段同步 script 接圖片的 `error`，依序換成 warfarin.wiki、GitHub 素材庫 `555me/EndfieldAssets`，換到最後一個就停。它用 `data-id` 組網址，規則要和 `itemImage` 一致；warfarin.wiki 的路徑帶版號（現在是 `v5`），兩邊要一起改，`scripts/build-item-table.js` 也有一份。
+    *   **[CRITICAL] `data-id` 只能放 `itemId()` 的回傳值**：上傳的紀錄可以帶任何內容，`itemId()` 會檢查格式，不符就回空字串。
+    *   **對照表**：`node scripts/build-item-table.js`，不要手改 `item-table.json`。名稱來自 warfarin.wiki 的 JSON API（非官方、沒有文件），頭像來自官網幹員頁的 HTML 和 CSS。官網用自己的代號（`data-key`），和 `charId` 沒有換算規則，所以用繁中名稱對起來。
+    *   腳本發現資料不對（ID 或名稱格式不對、上一版有的項目不見了、官網解析不到幹員或頭像…）就報錯結束、不寫檔。多半是來源改版，要先看來源現在長怎樣再修腳本，不要拿掉檢查。

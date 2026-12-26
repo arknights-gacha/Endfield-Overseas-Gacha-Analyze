@@ -11,6 +11,7 @@
  *   * 重構尋訪（角色與武器兩側）都被抓取並正確標記 poolType
  *   * selectRole 先向官方確認角色屬於這個權杖，寫進 Firestore 的是官方的值，不是表單的（2026-12-24）
  *   * 抓取失敗時 /check-ready 回報失敗，不會把舊資料當成完成；已經抓完的登入不會重抓（2026-12-24）
+ *   * 每一頁紀錄只向官方抓一次、只用 zh-tw；新紀錄沒有 cnName；統計頁的圖用 ID 查（2026-12-26）
  *   * 資料上鎖：只憑 UID、偽造的 cookie 都看不到也改不了已上鎖的紀錄；上鎖的 Google 帳號和官方憑證拿得到鑰匙
  *
  * 前置：需要 functions/ 的相依套件
@@ -80,6 +81,7 @@ adminMock.firestore.FieldValue = { delete: () => FV_DELETE };
 
 // ---------- mock Gryphline ----------
 const OAUTH = 'OAUTH_' + 'x'.repeat(234);     // 實測 240 字元
+const recordLangs = [];
 let bindingCalls = 0, recordCalls = 0, failRecords = false, failBinding = false;
 const axiosMock = {
     post: async (url) => {
@@ -100,6 +102,7 @@ const axiosMock = {
             { poolId: 'weponbox_1_5_1', poolName: '幽寒申領', poolType: 'normal', online: true } ] } };
         if (url.includes('/api/record/')) {
             recordCalls++;
+            recordLangs.push(cfg.params.lang);
             if (failRecords) throw new Error('mock record failure');
             const pt = cfg.params.pool_type;
             if (cfg.params.seq_id) return { data: { code: 0, data: { list: [], hasMore: false } } };
@@ -182,7 +185,7 @@ const ck =(n, cond, extra='') => { console.log(`  ${cond ? '✅' : '❌'} ${n}${
     ck('cookie 內含 pending', decodeURIComponent(cookie).includes('"pending"'));
 
     console.log('\n[D] /fetch-logs：從 cookie 取權杖、uid check、寫入紀錄');
-    const bc = bindingCalls;
+    const bc = bindingCalls, rcD = recordCalls;
     const r3 = await req('POST', '/fetch-logs');
     ck('回應 200', r3.status === 200, r3.body);
     ck('做了 uid consistency check（多呼叫一次 binding_list）', bindingCalls === bc + 1, `${bc}->${bindingCalls}`);
@@ -190,6 +193,10 @@ const ck =(n, cond, extra='') => { console.log(`  ${cond ? '✅' : '❌'} ${n}${
     ck('抓到紀錄', stored.length === 3, `len=${stored.length}`);
     ck('角色 Rerun 已被抓取並標記 poolType', stored.some(x => x.poolType === 'E_CharacterGachaPoolType_Rerun'));
     ck('武器 rerun 已由註冊表標記 poolType=rerun', stored.some(x => x.poolId === 'rerun_wpn_yvonne' && x.poolType === 'rerun'));
+    // 5 種角色卡池型態加武器，各一頁
+    ck('每一頁只打一次官方 API', recordCalls - rcD === 6, `${recordCalls - rcD} 次`);
+    ck('只用 zh-tw 抓', recordLangs.every(l => l === 'zh-tw'), [...new Set(recordLangs)].join(','));
+    ck('新紀錄沒有 cnName', stored.every(x => !('cnName' in x)));
     ck('info.lastFetchedAt 已寫入', !!STORE['endfieldUsers/4000000000'].info.lastFetchedAt);
     ck('cookie 已清掉 pending', !decodeURIComponent(cookie).includes('"pending"'), cookie.slice(0,80));
 
@@ -381,6 +388,36 @@ const ck =(n, cond, extra='') => { console.log(`  ${cond ? '✅' : '❌'} ${n}${
     forge({ roleId: '9999999999', pending: { uid: '100000001', serverId: '2', oauthToken: OAUTH, since: Date.now() } });
     ck('偽造的 pending：/fetch-logs 403，沒有鑰匙', (await req('POST', '/fetch-logs')).status === 403 && !sessionOf().lockKey);
     ck('對方的鎖沒有變', STORE[victim].info.Lock === 'V');
+
+    console.log('\n[V] 統計頁的圖用 ID 查；沒有 ID 的用名稱找，格式不對的 ID 不會進網址');
+    const EVIL = '"><script>alert(1)</script>';
+    const shot = (o) => ({ seqId: String(o.gachaTs), rarity: 6, kind: 'draw', itemCategory: 'char', poolId: 'standard', poolName: '基礎尋訪', ...o });
+    const wpn = (o) => shot({ itemCategory: 'weapon', poolId: 'weponbox_1_5_1', poolName: '幽寒申領', ...o });
+    STORE['endfieldUsers/4000000001'] = { info: { roleId: '4000000001' } };
+    STORE['endfieldUsers/4000000001/data/logs'] = { records: [
+        shot({ gachaTs: '1760000000007', charId: 'chr_0026_lastrite', charName: '別禮' }),
+        wpn({ gachaTs: '1760000000006', weaponId: 'wpn_lance_0017', charId: 'wpn_lance_0017', charName: '甜美交易' }),
+        shot({ gachaTs: '1760000000005', charId: 'chr_9999_future', charName: '未來幹員' }),
+        shot({ gachaTs: '1760000000004', charName: '餘燼' }),
+        shot({ gachaTs: '1760000000003', charName: 'Ember', cnName: '余烬' }),
+        shot({ gachaTs: '1760000000002', charId: EVIL, charName: EVIL }),
+        wpn({ gachaTs: '1760000000001', weaponId: '../../evil', charName: '不存在的武器' }),
+    ] };
+    forge({ roleId: '4000000001' });
+    const page = (await req('GET', '/')).body;
+    // 近期出金、完整紀錄各出現一次；兩份都要一樣
+    const imgOf = {};
+    for (const [tag] of page.matchAll(/<img\s[^>]*data-id=[^>]*>/g)) {
+        const at = (n) => (tag.match(new RegExp(`\\s${n}="([^"]*)"`)) || [])[1];
+        (imgOf[at('alt')] = imgOf[at('alt')] || new Set()).add(`${at('data-id')} ${at('src')}`);
+    }
+    const img = (name) => [...(imgOf[name] || [])].join(' | ');
+    const WIKI = 'https://static.warfarin.wiki/v5';
+    ck('幹員：官網頭像', /^chr_0026_lastrite https:\/\/web-static\.hg-cdn\.com\/\S+$/.test(img('別禮')), img('別禮'));
+    ck('武器：用 ID 組網址', img('甜美交易') === `wpn_lance_0017 ${WIKI}/itemicon/wpn_lance_0017.webp`, img('甜美交易'));
+    ck('表裡還沒有的幹員：用 ID 組網址', img('未來幹員') === `chr_9999_future ${WIKI}/charroundicon/icon_round_chr_9999_future.webp`, img('未來幹員'));
+    ck('沒有 ID：用繁中名稱、cnName 找', img('餘燼').startsWith('chr_0009_azrila https://') && img('Ember') === img('餘燼'), `${img('餘燼')} / ${img('Ember')}`);
+    ck('格式不對的 ID：data-id 和 src 都是空的', img('不存在的武器') === ' ' && !page.includes('../../evil') && !page.includes(EVIL), img('不存在的武器'));
 
     console.log('\n[U] 稽核：鑰匙不出現在頁面、log');
     const keys = [relocked, 'VICTIM_KEY', ...WRITES.map(w => w.data['info.Key']).filter(k => typeof k === 'string')];

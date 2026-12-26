@@ -4,8 +4,7 @@ const admin = require("firebase-admin");
 const { FieldValue } = require('firebase-admin/firestore');
 const express = require('express');
 const path = require('path');
-const operatorImages = require('./operators');
-const weaponImages = require('./weapons');
+const { itemId, itemImage } = require('./item-table');
 const { 
     getRoles, 
     fetchBindingRoles,
@@ -173,8 +172,8 @@ app.get('/', async (req, res) => {
             serverName: serverName,
             uid: roleId,
             isLocked: !!info.Lock,
-            operatorImages: operatorImages,
-            weaponImages: weaponImages,
+            itemId: itemId,
+            itemImage: itemImage,
             displayTime: displayTime,
             serverOffset: serverUtcOffset(info.serverId, roleId),
             page: ''

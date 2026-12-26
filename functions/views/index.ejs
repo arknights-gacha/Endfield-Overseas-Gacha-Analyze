@@ -10,6 +10,22 @@
 <%- include('partials/seo-head', { page: page }) %>
     <link rel="icon" type="image/png" href="/favicon.png" />
     <link rel="stylesheet" href="/css/your.css" />
+    <script>
+      // 幹員、武器圖載入失敗時換成備援：warfarin.wiki → GitHub 素材庫，換到最後一個就停。
+      // 必須是 <head> 裡的同步 script（不加 defer），才接得到圖片的錯誤。
+      // data-id 由伺服器檢查過格式；網址規則和 functions/item-table.js 的 itemImage 一致
+      (function () {
+        var WARFARIN = 'https://static.warfarin.wiki/v5/',
+            GITHUB = 'https://raw.githubusercontent.com/555me/EndfieldAssets/main/assets/beyond/dynamicassets/gameplay/ui/sprites/';
+        document.addEventListener('error', function (e) {
+          var img = e.target, id = img && img.tagName === 'IMG' && img.getAttribute('data-id');
+          if (!id) return;
+          var file = id.slice(0, 4) === 'wpn_' ? 'itemicon/' + id : 'charroundicon/icon_round_' + id,
+              src = img.getAttribute('src'), first = WARFARIN + file + '.webp', last = GITHUB + file + '.png';
+          if (src !== last) img.setAttribute('src', src === first ? last : first);
+        }, true);
+      })();
+    </script>
 <%- include('partials/scrollbar') %>
 <%- include('partials/google-login') %>
     <style>
@@ -351,13 +367,13 @@
                                     <% } %>
                                     <% 
                                        let sc = starClasses[item.rarity] || 'UN5Fou'; 
-                                       let lookupName = item.cnName || item.charName;
-                                       let imgSrc = (typeof operatorImages !== 'undefined' && operatorImages[lookupName]) || (typeof weaponImages !== 'undefined' && weaponImages[lookupName]);
+                                       let id = itemId(item);
                                     %>
                                     <img
                                       class="<%= sc %>"
-                                      src="<%= imgSrc %>"
-                                      alt="<%= lookupName %>"
+                                      src="<%= itemImage(id) %>"
+                                      data-id="<%= id %>"
+                                      alt="<%= item.charName %>"
                                       referrerpolicy="no-referrer"
                                     />
       
@@ -436,13 +452,13 @@
                         <% if (item.isFree) { %>
                         <div class="FREEQnXVrG">FREE</div>
                         <% } %>                        <% 
-                           let lookupName = item.cnName || item.charName;
-                           let imgSrc = (typeof operatorImages !== 'undefined' && operatorImages[lookupName]) || (typeof weaponImages !== 'undefined' && weaponImages[lookupName]);
+                           let id = itemId(item);
                         %>
                         <img
                           class="<%= sc %>"
-                          src="<%= imgSrc %>"
-                          alt="<%= lookupName %>"
+                          src="<%= itemImage(id) %>"
+                          data-id="<%= id %>"
+                          alt="<%= item.charName %>"
                           referrerpolicy="no-referrer"
                         />
 

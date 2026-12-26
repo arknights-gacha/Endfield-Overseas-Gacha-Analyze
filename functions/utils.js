@@ -204,20 +204,10 @@ async function fetchLogsByPool(u8_token, server_id, pool_type, category = "char"
     
     while (true) {
         const data = await fetchVisitLogPage(u8_token, server_id, pool_type, seq_id, category, "zh-tw");
-        const data_cn = await fetchVisitLogPage(u8_token, server_id, pool_type, seq_id, category, "zh-cn");
         
         const lst = data.list || [];
-        const lst_cn = data_cn.list || [];
         if (lst.length === 0) {
             break;
-        }
-        
-        for (let i = 0; i < lst.length; i++) {
-            if (lst_cn[i]) {
-                lst[i].cnName = category === "weapon" ? lst_cn[i].weaponName : lst_cn[i].charName;
-            } else {
-                lst[i].cnName = category === "weapon" ? lst[i].weaponName : lst[i].charName;
-            }
         }
         
         allLogs = allLogs.concat(lst);
