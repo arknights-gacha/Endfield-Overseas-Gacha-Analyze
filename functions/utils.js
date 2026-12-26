@@ -344,19 +344,26 @@ function isRerun(item) {
 }
 
 // 保底累積的 key 與顯示分組的 key 刻意解耦：
-//   * 一般尋訪 —— 官方規則是「尋訪關閉時清零、不繼承」，所以每個具體 poolId 獨立累積。
-//     standard 是常駐池永不關閉，單一 poolId 永續累積也正確。
+// 官方規則（官方紀錄頁的規則文字，2026-12-26 逐條核對；六星保底，也用全站紀錄驗證過）：
+//   * 特許尋訪 —— 80 抽六星保底「會繼承到其他特許尋訪」，所以全部特許池共用一個 key。
+//     「關閉時歸零、不繼承」講的是 120 抽 UP 保底，網站目前不顯示。
+//   * 基礎尋訪、啟程尋訪 —— 各只有一個 poolId。輝光慶典、一般武庫申領 —— 保底不繼承。都以 poolId 累積。
 //   * 角色重構尋訪 —— 遊戲內說明（2026-11-28）：80 抽六星保底由「所有重構尋訪共用」，
 //     沒出六星時計數繼承到其他重構尋訪。所以全部角色重構池共用一個 key，不分名稱、不分 poolId。
 //     只有 120 抽 UP 保底、240 抽信物、30／60／90 抽獎勵是同名之間繼承，網站目前不顯示這些。
 //   * 武器重構申領 —— 遊戲內說明（2026-11-28）：六星保底只在當期有效，不繼承到其他申領，
-//     連同名的後續申領也不繼承。所以和一般武器池一樣以 poolId 累積（前提是每一期有自己的 poolId）。
-//     同名之間繼承的 UP 保底與累計獎勵，網站目前不顯示。
+//     連同名的後續申領也不繼承。poolVersion 是期數，後續的期數可能沿用同一個 poolId，所以兩個一起當 key；
+//     沒有 poolVersion 的紀錄只看 poolId。同名之間繼承的 UP 保底與累計獎勵，網站目前不顯示。
 // 顯示一律用 poolId（不同 poolId 就當成不同卡池顯示，即使 poolName 相同）。
 const RERUN_CHAR_PITY_KEY = 'rerun-char';
+const SPECIAL_CHAR_PITY_KEY = 'special-char';
 
 function pityKeyOf(item) {
-    if (isRerun(item) && item.itemCategory !== 'weapon') return RERUN_CHAR_PITY_KEY;
+    if (item.itemCategory === 'weapon') {
+        return isRerun(item) && item.poolVersion ? `${item.poolId}#${item.poolVersion}` : item.poolId;
+    }
+    if (isRerun(item)) return RERUN_CHAR_PITY_KEY;
+    if (categoryOf(item) === CHAR_TYPE_TO_CATEGORY['E_CharacterGachaPoolType_Special']) return SPECIAL_CHAR_PITY_KEY;
     return item.poolId;
 }
 
@@ -378,9 +385,10 @@ function analyzeLogs(logs) {
     let starcountsPool = {};
     // Track paid vs free counts per pool
     let poolCounts = {};
-    // 以 pityKey 為鍵（角色重構池共用 rerun-char，其餘 = poolId，包括武器重構池）
+    // 以 pityKey 為鍵（見 pityKeyOf）
     let countAcc = {};
-    // poolId → pityKey 的對照表，給 view 查「這個卡池的保底要去哪個 key 拿」
+    // poolId → pityKey 的對照表，給 view 查「這個卡池的保底要去哪個 key 拿」。
+    // 武器重構池的下一期若沿用 poolId，由舊到新處理，留下的是最新一期的 key
     let poolPityKey = {};
     
     for (let i = 0; i < logsCopy.length; i++) {
@@ -452,7 +460,7 @@ function analyzeLogs(logs) {
         catCounts,   // { paid, free } per category
         poolCounts,  // { paid, free } per poolId
         countAcc,    // remaining pity per pityKey (only paid pulls)
-        poolPityKey, // poolId -> pityKey（角色重構池共用 rerun-char，其餘就是 poolId 本身）
+        poolPityKey, // poolId -> 這個卡池最近一抽的 pityKey（見 pityKeyOf）
         unknownCategory: UNKNOWN_CATEGORY, // view 用它判斷哪個分類要「有紀錄才顯示」
         totalPulls: logsCopy.length
     };

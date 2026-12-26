@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 /**
- * 重構尋訪（Rerun）的分類與保底案例。
+ * 分類與保底案例：哪些卡池共用保底、哪些各自獨立。
  *
  * 為什麼是合成資料：測試要能重現，也不能放其他使用者的紀錄。所以這裡用合成紀錄釘住設計意圖：
- *   * 一般尋訪：保底在換 poolId 時歸零（官方規則「尋訪關閉時清零、不繼承」）
+ *   * 特許尋訪：所有特許池共用保底（官方規則「該保底計數會繼承到其他特許尋訪」）
+ *   * 輝光慶典、一般武庫申領：保底不繼承，以 poolId 累積
  *   * 角色重構尋訪：所有角色重構池共用保底（不分名稱、不分 poolId）
- *   * 武器重構申領：保底只在當期有效，以 poolId 累積（同名的後續申領也不繼承）
+ *   * 武器重構申領：保底只在當期有效，以 poolId 加 poolVersion（期數）累積（同名的後續申領也不繼承）
  *   * 顯示一律以 poolId 分組，即使 poolName 相同
  *
  * 用法（工作區根目錄）：node Firebase-endfieldgacha/scripts/pity-cases.js
@@ -35,7 +36,7 @@ const rec = (o) => Object.assign({
 // analyzeLogs 預期輸入為時間遞減（它內部先 reverse 成遞增），所以建完要反轉
 const run = (recs) => analyzeLogs(recs.slice().reverse());
 
-console.log('\n[1] 一般尋訪：換 poolId 時保底歸零（官方規則，不繼承）');
+console.log('\n[1] 特許尋訪：換 poolId 時保底繼承（官方規則，所有特許尋訪共用）');
 {
     const logs = [
         ...Array.from({ length: 12 }, () => rec({ poolId: 'special_1_4_2', poolName: '晨星於此閃耀', poolType: 'E_CharacterGachaPoolType_Special' })),
@@ -44,9 +45,26 @@ console.log('\n[1] 一般尋訪：換 poolId 時保底歸零（官方規則，�
     ];
     const a = run(logs);
     const gold = a.logs.find(x => x.rarity === 6);
-    check('6★ 的 interval 只算新池的 6 抽（不含舊池殘留 12）', gold.interval, 6);
-    check('舊池殘留仍留在自己的 key', a.countAcc['special_1_4_2'], 12);
+    check('6★ 的 interval = 12+5+1 = 18，繼承上一個特許池的 12', gold.interval, 18);
+    check('出六星後共用計數歸零', a.countAcc['special-char'], 0);
     check('分類正確', gold.poolCategory, '特許尋訪');
+    check('顯示分組仍以 poolId 區分', [a.poolCounts['special_1_4_2'].paid, a.poolCounts['special_1_5_1'].paid], [12, 6]);
+
+    // 2026-10 以前的紀錄沒有 poolType，和新紀錄混在一起也要共用
+    const b = run(logs.map((x, i) => { const r = { ...x }; if (i < 12) delete r.poolType; return r; }));
+    check('舊紀錄沒有 poolType → 一樣共用', b.logs.find(x => x.rarity === 6).interval, 18);
+}
+
+console.log('\n[1b] 輝光慶典、一般武庫申領：換 poolId 時不繼承（官方規則）');
+{
+    const J = (o) => rec({ poolName: '輝光', poolType: 'E_CharacterGachaPoolType_Joint', ...o });
+    const W = (o) => rec({ poolName: '武庫', poolType: 'normal', itemCategory: 'weapon', weaponId: 'w', weaponName: 'ww', ...o });
+    const a = run([
+        ...Array.from({ length: 12 }, () => J({ poolId: 'joint_1_2_2' })), J({ poolId: 'joint_1_6_1', rarity: 6 }),
+        ...Array.from({ length: 10 }, () => W({ poolId: 'weponbox_1_5_1' })), W({ poolId: 'weaponbox_1_6_1', rarity: 6 }),
+    ]);
+    check('輝光慶典 interval = 1', a.logs.find(x => x.poolId === 'joint_1_6_1').interval, 1);
+    check('一般武庫申領 interval = 1', a.logs.find(x => x.poolId === 'weaponbox_1_6_1').interval, 1);
 }
 
 console.log('\n[2] 角色重構尋訪：同名、不同 poolId → 共用保底');
@@ -92,6 +110,19 @@ console.log('\n[4] 武器側的重構池（註冊表標記 poolType=rerun）：�
     check('武器重構池保底只算當期 poolId = 1（同名前一期的 7 抽不繼承）', gold.interval, 1);
     check('前一期的殘留留在自己的 poolId', a.countAcc['rerun_wpn_yvonne'], 7);
     check('一般武器池的殘留以 poolId 獨立', a.countAcc['weponbox_1_5_1'], 10);
+}
+
+console.log('\n[4b] 武器重構池的下一期沿用同一個 poolId → 用 poolVersion（期數）分開');
+{
+    const w = (o) => rec({ itemCategory: 'weapon', weaponId: 'w', weaponName: 'ww', poolId: 'rerun_wpn_aglina', poolName: '飄行申領', poolType: 'rerun', ...o });
+    const first = Array.from({ length: 7 }, () => w({ poolVersion: 1 }));
+    const second = Array.from({ length: 4 }, () => w({ poolVersion: 2 }));
+    const a = run([...first, ...second, w({ poolVersion: 2, rarity: 6 })]);
+    check('第二期第一顆 6★ = 4+1 = 5，不繼承第一期的 7', a.logs.find(x => x.rarity === 6).interval, 5);
+    const b = run([...first, ...second]);
+    check('「目前已墊」查到的是最新一期 = 4', b.countAcc[b.poolPityKey['rerun_wpn_aglina']], 4);
+    const c = run([...Array.from({ length: 3 }, () => w({})), w({ rarity: 6 })]);
+    check('沒有 poolVersion → 只看 poolId', [c.logs.find(x => x.rarity === 6).interval, c.poolPityKey['rerun_wpn_aglina']], [4, 'rerun_wpn_aglina']);
 }
 
 console.log('\n[5] 舊紀錄沒有 poolType → 前綴 fallback 仍能認出重構池');
@@ -157,7 +188,7 @@ console.log('\n[10] 角色重構池不與其他卡池共用；重構池裡的贈
     ];
     const a = run(logs);
     check('interval = 5：不含特許 15、武器重構 6、贈抽 10', a.logs.find(x => x.rarity === 6).interval, 5);
-    check('特許的殘留仍在自己的 key', a.countAcc['special_1_5_1'], 15);
+    check('特許的殘留仍在自己的 key', a.countAcc['special-char'], 15);
     check('武器重構池的殘留仍在自己的 poolId', a.countAcc['rerun_wpn_yvonne'], 6);
 }
 

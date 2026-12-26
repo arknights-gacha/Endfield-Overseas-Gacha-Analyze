@@ -29,12 +29,13 @@
 *   **（2026-12-24）抓取失敗的回報**：`/fetch-logs` 失敗時寫下 `info.fetchFailedAt`（毫秒），不再把 `fetchStartedAt` 寫回 0。舊寫法讓 `/check-ready` 只剩 `lastFetchedAt >= 0` 可比：抓取超過 60 秒後才失敗時，以前抓成功過的帳號會被回報成完成，等待頁跳到舊資料、沒有任何錯誤。`pending` 另外多一個 `since`（`selectRole` 的時間），只有它之後的完成、失敗才算這次登入的結果；已經抓完的登入重新打開等待頁時直接完成，不再重抓。之前發的 `pending` 沒有 `since`，行為和以前一樣。`scripts/flow-check.js` 的 `[I]`～`[L]` 測這些情況。
 *   **（2026-12-24）選角色時先向官方確認**：`selectRole` 以前直接採用表單送來的角色資料，要到 `/fetch-logs` 才驗證。現在先用 `fetchBindingRoles` 取得這個權杖名下的角色：表單的 `roleId` 不在裡面就退回登入頁，什麼都不寫；寫進 `info` 和 `pending` 的欄位一律用官方回傳的值，登入頁的表單因此只送 `roleId`。每次登入多 1 個請求。`/fetch-logs` 的 uid consistency check 仍然保留，因為 cookie 可以偽造。`scripts/flow-check.js` 的 `[M]`～`[O]` 測這些情況。
 *   **（2026-12-24）P2-3 資料上鎖**：統計頁可以用 Google 帳號把紀錄鎖起來（和台服同一套）。已上鎖的角色，只憑 UID 看不到統計頁、不能匯出、也不能用上傳覆蓋；用官方憑證登入不受限制，登入後可以直接解鎖（見第 2 節第 5 點）。`scripts/flow-check.js` 的 `[P]`～`[U]` 測這些情況。
+*   **（2026-12-26）特許尋訪保底更正**：80 抽六星保底改為所有特許尋訪共用；武器重構申領改依 `poolId` 加 `poolVersion`（期數）累積。之前把 120 抽 UP 保底的「關閉時歸零、不繼承」套到了 80 抽上。各類卡池的規則見第 4 節第 3 點。
 
 **本機驗證腳本**（`scripts/`，在工作區根目錄執行）：
 ```bash
 npm --prefix Firebase-endfieldgacha/functions install   # node_modules 會被 postdeploy hook 清掉，本機要自己裝
 node Firebase-endfieldgacha/scripts/regression-check.js # 用 gacha-backup/ 快照比對 analyzeLogs 輸出（--update 重設基準）
-node Firebase-endfieldgacha/scripts/pity-cases.js       # 重構尋訪的分類與保底案例（合成資料）
+node Firebase-endfieldgacha/scripts/pity-cases.js       # 分類與保底案例：哪些卡池共用保底（合成資料）
 node Firebase-endfieldgacha/scripts/flow-check.js       # 登入／抓取／資料上鎖的流程端到端，稽核權杖從不進 Firestore
 node Firebase-endfieldgacha/scripts/logstore-check.js   # 紀錄壓縮的離線檢查（用 gacha-backup/ 的備份），並比對三站的 logstore.js 是否相同
 node Firebase-endfieldgacha/scripts/pool-type-watch.js  # 官方角色紀錄頁的卡池型態是否都在 CHAR_POOL_TYPES 裡（要連網、不需要 node_modules；GitHub Actions 每天跑一次）
@@ -111,6 +112,18 @@ node Firebase-endfieldgacha/scripts/pool-type-watch.js  # 官方角色紀錄頁�
     *   終末地卡池共 6 類真實分類：`特許尋訪`、`基礎尋訪`、`重構尋訪`、`輝光慶典`、`啟程尋訪`、`武庫申領`，外加一個診斷用的 `其他尋訪`。
     *   **分類與順序的唯一來源是 `utils.js` 的 `ALL_CATEGORIES`**。`index.ejs` 以 `Object.keys(stats.starcounts)` 推導按鈕列、面板與預設分類 —— **不要在樣板裡硬編碼分類清單**。
     *   **不要**嘗試把所有卡池的保底與抽數混在一起算。在 `index.ejs` 中，我們已經改為迴圈遍歷各卡池獨立渲染，請維持這個模式。
+    *   **六星保底的範圍**（官方紀錄頁的規則文字，2026-12-26 核對；實作在 `utils.js` 的 `pityKeyOf`，案例在 `scripts/pity-cases.js`）：
+
+        | 卡池 | 六星保底 | 範圍 |
+        |---|---|---|
+        | 特許尋訪 | 80 抽 | **所有特許尋訪共用** |
+        | 重構尋訪（角色） | 80 抽 | **所有重構尋訪共用**，不分名稱 |
+        | 基礎尋訪、啟程尋訪 | — | 各只有一個 `poolId` |
+        | 輝光慶典 | 80 抽 | 不繼承，每個 `poolId` 獨立 |
+        | 武庫申領（一般） | 第 4 次申領（40 件） | 不繼承，每個 `poolId` 獨立 |
+        | 武庫申領（重構） | 第 4 次申領（40 件） | 只在當期有效，依 `poolId` 加 `poolVersion`，連同名的下一期也不繼承 |
+
+        官方對不同的計數有不同的繼承規則，看規則時要分清楚講的是哪一個：UP 保底（角色 120 抽、武器第 8 次申領）和累計獎勵在特許、一般武庫關閉時歸零，在重構卡池則由同名的下一期繼承。網站目前不顯示這些。
 
 4.  ⚠️ **`其他尋訪` 的真實作用範圍（別高估它）**
     *   它**必須存在於 `ALL_CATEGORIES`**，否則 `categoryOf()` 回傳的分類在 `starcounts` 裡查不到，`starcounts[category][rarity]++` 會對 `undefined` 取下標而讓整個 dashboard 爆掉。這是它最實際的功能：保證 `categoryOf` 有回傳值。
@@ -133,7 +146,7 @@ node Firebase-endfieldgacha/scripts/pool-type-watch.js  # 官方角色紀錄頁�
     *   另有兩個端點：`GET /api/record/weapon/pool` 回傳武器卡池註冊表（`poolId` / `poolName` / `poolType` 為 `normal`｜`rerun` / `online`），我們用它標記武器側的重構池；`GET /api/record/char/pool` 存在但 `data` 為空陣列，**無法**用來列舉角色卡池。
     *   **收到 `Pool type watch` 失敗通知之後**（監控的原理見第 4 點）：
         1.  看 run 的摘要（`::error::` 那一行）：是「官方頁出現 `CHAR_POOL_TYPES` 沒有的型態」，還是監控本身失效（抓不到頁面、找不到 JS、一個 enum 都沒找到）。
-        2.  **出現新的型態**：先用上面的探測法確認它有效（`code: 0`）；在遊戲裡查這種卡池的分類名稱和規則；把 `{ poolType, category }` 加進 `utils.js` 的 `CHAR_POOL_TYPES`。陣列順序就是頁面上的分類順序，`ALL_CATEGORIES` 和頁籤都由它推導，不用另外改。保底如果跨卡池共用（像重構尋訪），要改 `pityKeyOf`；每抽成本不是 500 嵌晶玉的話，要加進 `index.ejs` 的 `POOL_COST`。跑過驗證腳本再部署，玩家下次獲取紀錄時就會抓到這個型態近 90 天內的紀錄。
+        2.  **出現新的型態**：先用上面的探測法確認它有效（`code: 0`）；在遊戲裡查這種卡池的分類名稱和規則；把 `{ poolType, category }` 加進 `utils.js` 的 `CHAR_POOL_TYPES`。陣列順序就是頁面上的分類順序，`ALL_CATEGORIES` 和頁籤都由它推導，不用另外改。保底如果跨卡池共用（像特許尋訪、重構尋訪），要改 `pityKeyOf`；每抽成本不是 500 嵌晶玉的話，要加進 `index.ejs` 的 `POOL_COST`。跑過驗證腳本再部署，玩家下次獲取紀錄時就會抓到這個型態近 90 天內的紀錄。
         3.  **監控本身失效**：官方改版了。先看官方頁現在引用哪些 JS、對照表搬到哪裡，再修 `pool-type-watch.js`。修好之前等於沒有監控。
         4.  只有 `::warning::`（官方頁沒有、`CHAR_POOL_TYPES` 有）不會讓 job 失敗，也不會寄信。只要 API 還接受這個型態（探測回 `code: 0`），多請求它只會回 0 筆，不用處理；如果 API 也不接受了（`code: 40000`），`fetchVisitLogPage` 會丟錯、整個角色紀錄抓取失敗（Cloud Logging 會出現 `API code=40000`），要從 `CHAR_POOL_TYPES` 拿掉並部署。
     *   公開 repo 連續 60 天沒有任何活動時，GitHub 會自動停用排程 workflow，要到 Actions 頁面手動重新啟用。
@@ -147,7 +160,7 @@ node Firebase-endfieldgacha/scripts/pool-type-watch.js  # 官方角色紀錄頁�
 8.  ⚠️ **新增的 API 欄位不可單獨作為演算法依據**
     *   舊紀錄沒有新欄位。任何依賴新欄位的判斷都**必須明確定義「欄位不存在」時的行為**。
     *   既有範例：`utils.js` 的 `logs.filter(item => !item.kind || item.kind === "draw")` —— `!item.kind` 正是為了保留沒有 `kind` 的舊紀錄；`categoryOf()` 在沒有 `poolType` 時退回 poolId 前綴；`isRerun()` 同理。
-    *   已知的欄位斷代：`isFree` 在 2026-04-21 的備份裡**還沒有**（5-19 才有）；`kind` 在兩份備份裡都沒有；`poolVersion` 在一般卡池**恆為 `null`**，重構池（2026-09 起，角色和武器）則是 `1`，意義還沒確認（可能是重構的期數），不要拿它當判斷依據。
+    *   已知的欄位斷代：`isFree` 在 2026-04-21 的備份裡**還沒有**（5-19 才有）；`kind` 在兩份備份裡都沒有；`poolVersion` 在一般卡池**恆為 `null`**，重構池（2026-09 起，角色和武器）是期數，目前都是第一期 `1`；官方頁把重構池顯示成「卡池名稱#`poolVersion`」。`pityKeyOf` 用它區分武器重構池的期數，沒有這個欄位時只看 `poolId`。
     *   ⚠️ **官方 API 只保留約 3 個月的紀錄**（實測最早一律是當下往前推約 3 個月），超窗歷史**不可重建**，只存在於 Firestore 與 `gacha-backup/`。所以 `mergeLogs` 的純聯集語意很重要，任何破壞性 DB 操作都是永久損失。
 
 9.  **每抽成本**：角色池一律 500 嵌晶玉，`武庫申領` 是 198 武庫配額。重構尋訪、武器重構申領和一般卡池相同（2026-12 確認），所以 `index.ejs` 的 `POOL_COST` 只列 `武庫申領`，其餘走 500 的預設值。

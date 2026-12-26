@@ -91,12 +91,7 @@
     },
     "countAcc": {
       "beginner": 0,
-      "special_1_0_1": 0,
-      "special_1_0_2": 20,
-      "special_1_0_3": 0,
-      "special_1_1_1": 10,
-      "special_1_1_2": 10,
-      "special_1_2_1": 0,
+      "special-char": 0,
       "standard": 20,
       "weaponbox_constant_2": 10,
       "weaponbox_constant_4": 3,
@@ -165,10 +160,10 @@
         49
       ],
       "special_1_1_1": [
-        10
+        30
       ],
       "special_1_2_1": [
-        56,
+        76,
         8,
         56
       ],
@@ -193,12 +188,12 @@
     },
     "poolPityKey": {
       "beginner": "beginner",
-      "special_1_0_1": "special_1_0_1",
-      "special_1_0_2": "special_1_0_2",
-      "special_1_0_3": "special_1_0_3",
-      "special_1_1_1": "special_1_1_1",
-      "special_1_1_2": "special_1_1_2",
-      "special_1_2_1": "special_1_2_1",
+      "special_1_0_1": "special-char",
+      "special_1_0_2": "special-char",
+      "special_1_0_3": "special-char",
+      "special_1_1_1": "special-char",
+      "special_1_1_2": "special-char",
+      "special_1_2_1": "special-char",
       "standard": "standard",
       "weaponbox_constant_2": "weaponbox_constant_2",
       "weaponbox_constant_4": "weaponbox_constant_4",
@@ -300,12 +295,7 @@
     "countAcc": {
       "beginner": 0,
       "joint_1_2_2": 10,
-      "special_1_0_1": 0,
-      "special_1_0_2": 20,
-      "special_1_0_3": 0,
-      "special_1_1_1": 10,
-      "special_1_1_2": 10,
-      "special_1_2_1": 0,
+      "special-char": 0,
       "standard": 30,
       "weaponbox_constant_2": 10,
       "weaponbox_constant_4": 3,
@@ -383,10 +373,10 @@
         49
       ],
       "special_1_1_1": [
-        10
+        30
       ],
       "special_1_2_1": [
-        56,
+        76,
         8,
         56
       ],
@@ -416,12 +406,12 @@
     "poolPityKey": {
       "beginner": "beginner",
       "joint_1_2_2": "joint_1_2_2",
-      "special_1_0_1": "special_1_0_1",
-      "special_1_0_2": "special_1_0_2",
-      "special_1_0_3": "special_1_0_3",
-      "special_1_1_1": "special_1_1_1",
-      "special_1_1_2": "special_1_1_2",
-      "special_1_2_1": "special_1_2_1",
+      "special_1_0_1": "special-char",
+      "special_1_0_2": "special-char",
+      "special_1_0_3": "special-char",
+      "special_1_1_1": "special-char",
+      "special_1_1_2": "special-char",
+      "special_1_2_1": "special-char",
       "standard": "standard",
       "weaponbox_constant_2": "weaponbox_constant_2",
       "weaponbox_constant_4": "weaponbox_constant_4",
@@ -525,12 +515,7 @@
     "countAcc": {
       "beginner": 0,
       "joint_1_2_2": 10,
-      "special_1_0_1": 0,
-      "special_1_0_2": 20,
-      "special_1_0_3": 0,
-      "special_1_1_1": 10,
-      "special_1_1_2": 10,
-      "special_1_2_1": 0,
+      "special-char": 0,
       "standard": 30,
       "weaponbox_constant_2": 10,
       "weaponbox_constant_4": 3,
@@ -608,10 +593,10 @@
         49
       ],
       "special_1_1_1": [
-        10
+        30
       ],
       "special_1_2_1": [
-        56,
+        76,
         8,
         56
       ],
@@ -641,12 +626,12 @@
     "poolPityKey": {
       "beginner": "beginner",
       "joint_1_2_2": "joint_1_2_2",
-      "special_1_0_1": "special_1_0_1",
-      "special_1_0_2": "special_1_0_2",
-      "special_1_0_3": "special_1_0_3",
-      "special_1_1_1": "special_1_1_1",
-      "special_1_1_2": "special_1_1_2",
-      "special_1_2_1": "special_1_2_1",
+      "special_1_0_1": "special-char",
+      "special_1_0_2": "special-char",
+      "special_1_0_3": "special-char",
+      "special_1_1_1": "special-char",
+      "special_1_1_2": "special-char",
+      "special_1_2_1": "special-char",
       "standard": "standard",
       "weaponbox_constant_2": "weaponbox_constant_2",
       "weaponbox_constant_4": "weaponbox_constant_4",

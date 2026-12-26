@@ -243,8 +243,8 @@
                  let lastLog = catLogs[0] || {};
                  let cLastPullName = lastLog.poolName || "無紀錄";
                  let cLastPullId = lastLog.poolId || "none";
-                 // 保底 key 與顯示 key 刻意解耦：角色重構池共用一個 key（rerun-char），
-                 // 其餘以 poolId。所以要先經 poolPityKey 轉換，不能直接拿 poolId 查 countAcc。
+                 // 保底 key 與顯示 key 刻意解耦：特許尋訪、角色重構池各自共用一個 key（見 utils.js 的 pityKeyOf），
+                 // 所以要先經 poolPityKey 轉換，不能直接拿 poolId 查 countAcc。
                  let cPityKey = (stats.poolPityKey && stats.poolPityKey[cLastPullId]) || cLastPullId;
                  let cAccumulation = stats.countAcc[cPityKey] || 0;
                  

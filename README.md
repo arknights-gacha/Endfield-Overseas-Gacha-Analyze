@@ -144,6 +144,7 @@ Exported files (`/export`) and the "Upload JSON" login use the same format: a JS
 | `poolId` | string | Banner ID / 卡池 ID |
 | `poolName` | string | Banner name / 卡池名稱 |
 | `poolType` | string | Banner type; added by the site, missing on older records / 卡池類型，由網站補上，舊紀錄沒有 |
+| `poolVersion` | number or null | Run number of a rerun banner, e.g. `1` = first run; `null` on other banners / 重構卡池的期數，例如 `1` 是第一期；其他卡池是 `null` |
 | `charId`, `charName` | string | Operator ID and name; on weapon records they repeat `weaponId` and `weaponName` / 幹員 ID 與名稱；武器紀錄填的是武器的 ID 與名稱 |
 | `cnName` | string | Simplified Chinese name; added by the site / 簡體中文名稱，由網站補上 |
 | `weaponId`, `weaponName`, `weaponType` | string | Weapon records only / 只有武器紀錄有 |
